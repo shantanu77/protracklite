@@ -561,21 +561,41 @@ def fetch_zoho_leave_requests(
     if not access_token:
         status = _token_failure_status(token_error)
         return ZohoLeaveListResult(status=status, error=token_error)
+    result = _read_zoho_leaves(settings.zoho_people_url, access_token, requested_ids, from_date, to_date)
+    if result.status == "failed" and result.error == "Provide valid data for parameter 'employee_zoho_ids'":
+        # Zoho can reject the employee filter. Keep the date range and apply
+        # the requested employee scope locally before returning any records.
+        return _read_zoho_leaves(
+            settings.zoho_people_url, access_token, requested_ids, from_date, to_date, filter_by_employee=False
+        )
+    return result
+
+
+def _read_zoho_leaves(
+    people_url: str,
+    access_token: str,
+    requested_ids: set[str],
+    from_date: date,
+    to_date: date,
+    *,
+    filter_by_employee: bool = True,
+) -> ZohoLeaveListResult:
     try:
         records: list[dict[str, object]] = []
         page_size = 200
         sorted_ids = sorted(requested_ids)
-        for batch_start in range(0, len(sorted_ids), 30):
-            batch_ids = set(sorted_ids[batch_start:batch_start + 30])
+        batches = [set(sorted_ids[start:start + 30]) for start in range(0, len(sorted_ids), 30)]
+        for batch_ids in batches if filter_by_employee else [requested_ids]:
+            employee_filter = {"employee_zoho_ids": json.dumps(sorted(batch_ids))} if filter_by_employee else {}
             offset = 1
             for _ in range(50):
                 response = httpx.get(
-                    f"{settings.zoho_people_url.rstrip('/')}/people/api/v3/leave-tracker/leaves",
+                    f"{people_url.rstrip('/')}/people/api/v3/leave-tracker/leaves",
                     headers={"Authorization": f"Zoho-oauthtoken {access_token}"},
                     params={
                         "from_date": _date_label(from_date),
                         "to_date": _date_label(to_date),
-                        "employee_zoho_ids": json.dumps(sorted(batch_ids)),
+                        **employee_filter,
                         "approval_status": "ALL",
                         "data_select": "ALL",
                         "offset": offset,

@@ -126,6 +126,32 @@ class ZohoPeopleReadTests(unittest.TestCase):
     @patch("app.zoho_people.get_settings")
     @patch("app.zoho_people._access_token", return_value=("access-token", ""))
     @patch("app.zoho_people.httpx.get")
+    def test_rejected_employee_filter_retries_and_keeps_only_requested_employees(
+        self, mock_get, mock_token, mock_settings
+    ):
+        mock_settings.return_value = SimpleNamespace(zoho_people_url="https://people.zoho.in")
+        mock_get.side_effect = [
+            zoho_response({"message": "Provide valid data for parameter 'employee_zoho_ids'"}, 400),
+            zoho_response({"status": "success", "data": [
+                {"from_date": "24-Sep-2026", "to_date": "24-Sep-2026",
+                 "employee": {"zoho_id": employee_id}}
+                for employee_id in ("employee-1", "outside-team")
+            ]}),
+        ]
+
+        day = date(2026, 9, 24)
+        result = fetch_zoho_leave_requests(employee_zoho_ids=["employee-1"], from_date=day, to_date=day)
+
+        self.assertEqual(result.status, "synced")
+        self.assertEqual([leave["employee_zoho_id"] for leave in result.leaves], ["employee-1"])
+        filtered, fallback = [call.kwargs["params"] for call in mock_get.call_args_list]
+        self.assertEqual(filtered.pop("employee_zoho_ids"), '["employee-1"]')
+        self.assertEqual(fallback, filtered)
+        mock_token.assert_called_once()
+
+    @patch("app.zoho_people.get_settings")
+    @patch("app.zoho_people._access_token", return_value=("access-token", ""))
+    @patch("app.zoho_people.httpx.get")
     def test_half_day_reads_capitalized_session(self, mock_get, _mock_token, mock_settings):
         mock_settings.return_value = SimpleNamespace(zoho_people_url="https://people.zoho.in")
         mock_get.return_value = zoho_response({"status": "success", "data": [{
