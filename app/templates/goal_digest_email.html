@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ subject }}</title>
+</head>
+<body style="margin:0;padding:0;background:#eef2f6;color:#17263a;font-family:Arial,Helvetica,sans-serif;">
+{% macro button(label, url) %}
+  <table role="presentation" cellpadding="0" cellspacing="0" style="margin:14px 0 0;">
+    <tr><td bgcolor="#17524b" style="border-radius:6px;mso-padding-alt:12px 18px;">
+      <a href="{{ url }}" style="display:inline-block;padding:12px 18px;color:#ffffff;font-size:14px;font-weight:bold;line-height:20px;text-decoration:none;mso-padding-alt:0;">{{ label }}</a>
+    </td></tr>
+  </table>
+{% endmacro %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#eef2f6">
+  <tr><td align="center" style="padding:24px 12px;">
+    <!--[if mso]><table role="presentation" width="620" cellpadding="0" cellspacing="0"><tr><td><![endif]-->
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="max-width:620px;border:1px solid #dbe3ec;">
+      <tr><td bgcolor="#14283f" style="padding:24px;color:#ffffff;">
+        <div style="font-size:13px;line-height:20px;color:#bbdfd8;font-weight:bold;">ProTrack Goals</div>
+        <h1 style="margin:6px 0;font-size:26px;line-height:33px;">{{ subject }}</h1>
+        <div style="font-size:13px;line-height:20px;color:#d6e4f2;">{{ date.strftime('%d %b %Y') }}</div>
+      </td></tr>
+      <tr><td style="padding:22px 22px 8px;font-size:15px;line-height:22px;">Hi {{ name }},</td></tr>
+      {% if team_size is defined %}
+      <tr><td style="padding:6px 22px 12px;font-size:14px;line-height:21px;">
+        <strong>{{ team_size }} direct {{ 'report' if team_size == 1 else 'reports' }}</strong> &middot; {{ missing|length }} without goals
+        {{ button("Open team goals", goals_url) }}
+      </td></tr>
+      {% endif %}
+      {% for plan in plans %}
+      <tr><td style="padding:12px 22px 6px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #dbe3ec;border-radius:8px;">
+          <tr><td bgcolor="#f3f7f9" style="padding:16px;">
+            <div style="font-size:13px;line-height:18px;color:#41556a;">{{ plan.owner }}{% if plan.status %} &middot; {{ plan.status }}{% endif %}</div>
+            <h2 style="margin:5px 0;font-size:20px;line-height:26px;">{{ plan.title }}</h2>
+            <div style="font-size:14px;line-height:20px;color:#17524b;"><strong>{{ plan.progress }} complete</strong></div>
+            {{ button(plan.cta, plan.url) }}
+          </td></tr>
+          {% if plan.alerts %}
+          <tr><td bgcolor="#fff6e5" style="padding:14px 16px;color:#633900;">
+            <h3 style="margin:0 0 6px;font-size:15px;">Needs attention</h3>
+            <ul style="margin:0;padding-left:20px;font-size:14px;line-height:21px;">
+              {% for alert in plan.alerts %}<li>{{ alert }}</li>{% endfor %}
+            </ul>
+          </td></tr>
+          {% endif %}
+          {% for goal in plan.goals %}
+          <tr><td style="padding:14px 16px;border-top:1px solid #dbe3ec;">
+            <h3 style="margin:0;font-size:16px;line-height:23px;">{{ goal.title }}</h3>
+            {% if goal.started %}
+            <div style="margin:4px 0 6px;font-size:13px;line-height:18px;color:#17524b;"><strong>{{ goal.progress }} complete</strong>{% if goal.achieved %} &middot; Achieved{% endif %}</div>
+            <table role="presentation" aria-hidden="true" width="100%" cellpadding="0" cellspacing="0" bgcolor="#dbe7e5" style="width:100%;margin:0 0 10px;border-radius:4px;table-layout:fixed;">
+              <tr>
+                {% if goal.bar_width != '0%' %}
+                <td width="{{ goal.bar_width }}" height="8" bgcolor="#237569" style="width:{{ goal.bar_width }};height:8px;font-size:0;line-height:0;border-radius:4px;">&nbsp;</td>
+                {% endif %}
+                {% if goal.bar_width != '100%' %}
+                <td height="8" style="height:8px;font-size:0;line-height:0;">&nbsp;</td>
+                {% endif %}
+              </tr>
+            </table>
+            {% for kpi in goal.kpis %}
+            <div style="margin:7px 0 0;font-size:14px;line-height:21px;"><strong>{{ kpi.title }}</strong> &middot; {{ kpi.progress }} complete</div>
+            {% if kpi.checklist %}
+            <ul style="margin:3px 0 6px;padding-left:20px;color:#41556a;font-size:13px;line-height:20px;">
+              {% for item in kpi.checklist %}<li><strong>{{ item.status }}</strong> &middot; {{ item.title }}{{ item.deadline }}</li>{% endfor %}
+            </ul>
+            {% endif %}
+            {% endfor %}
+            {% else %}
+            <div style="margin-top:3px;font-size:13px;line-height:19px;color:#546578;">Not started</div>
+            {% endif %}
+          </td></tr>
+          {% endfor %}
+          {% if plan.events %}
+          <tr><td style="padding:14px 16px;border-top:1px solid #dbe3ec;">
+            <h3 style="margin:0 0 6px;font-size:15px;">Recent activity</h3>
+            <ul style="margin:0;padding-left:20px;font-size:14px;line-height:21px;">
+              {% for event in plan.events %}<li>{{ event }}</li>{% endfor %}
+            </ul>
+          </td></tr>
+          {% endif %}
+        </table>
+      </td></tr>
+      {% endfor %}
+      {% if missing %}
+      <tr><td style="padding:12px 22px 6px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f3f7f9" style="border:1px solid #dbe3ec;border-radius:8px;">
+          <tr><td style="padding:16px;">
+            <h2 style="margin:0 0 6px;font-size:17px;line-height:23px;">No goals defined</h2>
+            <ul style="margin:0;padding-left:20px;font-size:14px;line-height:21px;">
+              {% for person in missing %}<li>{{ person }}</li>{% endfor %}
+            </ul>
+          </td></tr>
+        </table>
+      </td></tr>
+      {% endif %}
+      {% if discussions %}
+      <tr><td style="padding:16px 22px 4px;"><h2 style="margin:0;font-size:18px;">Shared goal discussions</h2></td></tr>
+      {% for discussion in discussions %}
+      <tr><td style="padding:8px 22px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #dbe3ec;border-radius:8px;">
+          <tr><td style="padding:16px;">
+            <div style="font-size:13px;line-height:19px;color:#41556a;">{{ discussion.label }}</div>
+            <h3 style="margin:4px 0;font-size:16px;line-height:22px;">{{ discussion.title }}</h3>
+            {{ button(discussion.cta, discussion.url) }}
+          </td></tr>
+        </table>
+      </td></tr>
+      {% endfor %}
+      {% endif %}
+      <tr><td style="padding:18px 22px 22px;color:#546578;font-size:12px;line-height:18px;">Automated update from ProTrack Goals</td></tr>
+    </table>
+    <!--[if mso]></td></tr></table><![endif]-->
+  </td></tr>
+</table>
+</body>
+</html>

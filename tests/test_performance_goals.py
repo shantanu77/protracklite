@@ -32,7 +32,7 @@ from app.main import (
     toggle_performance_kpi_item_page,
     validate_plan_for_activation,
 )
-from app.performance_digest import run_digests
+from app.performance_digest import run_digests, run_team_digests
 from app.models import (
     Organization,
     PerformanceGoal,
@@ -281,6 +281,10 @@ class PerformanceGoalTests(unittest.TestCase):
     def test_digest_reports_status_deadline_inactivity_and_sends_once_per_day(self):
         plan = self.make_active_plan()
         goal = plan.goals[0]
+        goal.title = "Delivery <Q4>"
+        unstarted = PerformanceGoal(title="Next initiative")
+        unstarted.kpis.append(PerformanceKPI(title="Hidden until started", measurement_type="binary"))
+        plan.goals.append(unstarted)
         now = datetime(2026, 11, 23, 12)
         task = goal.kpis[0].items[1]
         task.target_date = date(2026, 11, 24)
@@ -291,13 +295,47 @@ class PerformanceGoalTests(unittest.TestCase):
         self.db.commit()
         with patch("app.performance_digest.send_email") as send:
             self.assertEqual(run_digests(now=now), 0)
-            self.assertEqual(send.call_count, 2)
+            send.assert_called_once()
             body = send.call_args.args[2]
             self.assertIn("[Open] Follow up", body)
             self.assertIn("at least 7 days", body)
             self.assertIn("is due 24 Nov 2026", body)
+            html_by_recipient = {call.args[0]: call.args[3] for call in send.call_args_list}
+            owner_html = html_by_recipient[self.employee.email]
+            self.assertIn("View your goal plan", owner_html)
+            self.assertIn(f"/{self.org.slug}/goals?plan_id={plan.id}", owner_html)
+            self.assertIn("Needs attention", owner_html)
+            self.assertIn("Follow up", owner_html)
+            self.assertIn("Delivery &lt;Q4&gt;", owner_html)
+            self.assertIn('width="25%"', owner_html)
+            self.assertIn("50% complete", owner_html)
+            self.assertIn("Next initiative", owner_html)
+            self.assertIn("Not started", owner_html)
+            self.assertNotIn("Hidden until started", owner_html)
+            self.assertIn("Next initiative · Not started", body)
+            self.assertNotIn("Hidden until started", body)
+            self.assertNotIn(self.manager.email, html_by_recipient)
             self.assertEqual(run_digests(now=now), 0)
-            self.assertEqual(send.call_count, 2)
+            send.assert_called_once()
+
+    def test_team_digest_includes_direct_reports_without_goals(self):
+        plan = self.make_active_plan()
+        self.outsider.manager_id = self.manager.id
+        self.db.add(User(org_id=self.org.id, email="indirect@example.com", full_name="Indirect report",
+                         password_hash="test", manager_id=self.employee.id))
+        self.db.commit()
+        with patch("app.performance_digest.send_email") as send:
+            self.assertEqual(run_team_digests(now=datetime(2027, 1, 8, 12),
+                                             manager_email=self.manager.email), 0)
+            send.assert_called_once()
+        recipient, subject, body, html = send.call_args.args
+        self.assertEqual(recipient, self.manager.email)
+        self.assertIn("Team goal progress", subject)
+        self.assertIn("Outsider · No goals defined", body)
+        self.assertIn("2 direct reports", html)
+        self.assertIn("No goals defined", html)
+        self.assertIn(f"/goals?plan_id={plan.id}", html)
+        self.assertNotIn("Indirect report", body)
 
     def make_active_plan(self):
         previous_week = datetime(2026, 11, 14, 12)
