@@ -154,6 +154,7 @@ ACTIVITY_CATEGORY_CHOICES = [
 ]
 ACTIVITY_CATEGORY_LABELS = dict(ACTIVITY_CATEGORY_CHOICES)
 LEAVE_BACKDATE_DAYS = 7
+LIST_ITEM_NUMBERED_PRIORITIES = tuple(f"p{level}" for level in range(6))
 LIST_ITEM_PRIORITIES = ("low", "high", "medium", "stalled")
 LIST_ITEM_PRIORITY_LABELS = {
     "low": "Low",
@@ -1154,6 +1155,8 @@ def ensure_work_list_items_schema() -> None:
         "is_starred": "ALTER TABLE work_list_items ADD COLUMN is_starred BOOLEAN NOT NULL DEFAULT FALSE",
         "priority": "ALTER TABLE work_list_items ADD COLUMN priority VARCHAR(20) NOT NULL DEFAULT 'low'",
         "completed_by": "ALTER TABLE work_list_items ADD COLUMN completed_by INTEGER NULL",
+        "assignee_user_id": "ALTER TABLE work_list_items ADD COLUMN assignee_user_id INTEGER REFERENCES users(id)",
+        "due_date": "ALTER TABLE work_list_items ADD COLUMN due_date DATE",
     }
     with engine.begin() as connection:
         for column_name, ddl in ddl_by_column.items():
@@ -2448,23 +2451,61 @@ def normalize_list_title(raw_title: str, limit: int = 26) -> str:
     return cleaned[: limit - 1].rstrip(" ,:-") + "…"
 
 
-def extract_list_payload_locally(raw_content: str, fallback_title: str) -> dict[str, Any]:
-    items = split_freeflow_list_input(raw_content)
-    return {
-        "title": normalize_list_title(fallback_title),
-        "description": "",
-        "target_date": None,
-        "items": [{"title": item, "notes": ""} for item in items],
+def parse_list_item_rows(raw_content: str) -> list[dict[str, Any]]:
+    fields = ("title", "assignee", "due_date", "priority")
+    headers = {
+        "title": {"task", "task title", "title", "item", "action", "action item"},
+        "assignee": {"assignee", "owner", "assigned to", "do it by"},
+        "due_date": {"deadline", "due", "due date", "target date"},
+        "priority": {"priority"},
+        "notes": {"note", "notes", "remark", "remarks", "comment", "comments"},
     }
+    items = []
+    columns = {}
+    rows = csv.reader(io.StringIO(raw_content), delimiter="\t") if "\t" in raw_content else (
+        [line] for line in raw_content.splitlines()
+    )
+    for raw_row in rows:
+        row = [value.strip() for value in raw_row]
+        if not row or not any(row):
+            continue
+        if not items and len(row) > 1:
+            detected = {
+                field: index
+                for index, value in enumerate(row)
+                for field, aliases in headers.items()
+                if value.casefold() in aliases
+            }
+            if "title" in detected and len(detected) > 1:
+                columns = detected
+                continue
+        if columns and len(row) > 1:
+            item = {field: row[index] for field, index in columns.items() if index < len(row)}
+        else:
+            item = dict(zip(fields, row))
+            extra = row[len(fields):]
+            # Headerless exports may include status and category before the remark.
+            statuses = {"to do", "todo", "open", "in progress", "done", "completed", "blocked"}
+            if len(extra) >= 3 or (extra and extra[0].casefold() in statuses):
+                extra = extra[2:]
+            item["notes"] = " ".join(value for value in extra if value)
+        title = re.sub(r"^(?:[-*•]+|\[[ xX]?\]|\d+[.)])\s+", "", item.get("title", ""))
+        if title and not re.fullmatch(r"[-–—]+", title):
+            item["title"] = title
+            items.append(item)
+    return items
 
 
-def extract_list_payload_with_openai(raw_content: str, fallback_title: str) -> dict[str, Any]:
-    items = split_freeflow_list_input(raw_content)
-    if not items:
-        return {"title": fallback_title.strip() or "Untitled List", "description": "", "target_date": None, "items": []}
-    if not settings.openai_api_key:
-        logger.warning("List AI fallback: OPENAI_API_KEY is not configured")
-        return extract_list_payload_locally(raw_content, fallback_title)
+async def extract_list_payload_with_openai(
+    raw_content: str, fallback_title: str, preserve_rows: bool = False,
+) -> dict[str, Any]:
+    structured = "\t" in raw_content
+    items = parse_list_item_rows(raw_content) if structured or preserve_rows else [
+        {"title": title} for title in split_freeflow_list_input(raw_content)
+    ]
+    fallback = {"title": normalize_list_title(fallback_title), "description": "", "target_date": None, "items": items}
+    if not items or structured or not settings.openai_api_key:
+        return fallback
     payload = {
         "model": settings.openai_backlog_model,
         "temperature": 0.1,
@@ -2475,12 +2516,17 @@ def extract_list_payload_with_openai(raw_content: str, fallback_title: str) -> d
                 "content": (
                     "You turn free-form plans, pasted checklists, and reminder text into one clean checklist. "
                     "Return JSON only with this exact shape: "
-                    "{\"title\":\"...\",\"description\":\"...\",\"target_date\":\"YYYY-MM-DD or null\",\"items\":[{\"title\":\"...\",\"notes\":\"...\"}]}. "
+                    "{\"title\":\"...\",\"description\":\"...\",\"target_date\":\"YYYY-MM-DD or null\",\"items\":[{\"title\":\"...\",\"notes\":\"...\",\"assignee\":\"...\",\"due_date\":\"YYYY-MM-DD or null\",\"priority\":\"P0 through P5 or null\"}]}. "
                     "Create one list only. "
                     f"The list title must be smart, meaningful, and at most 26 characters. "
                     "Each item must be concise, actionable, and checkable. "
-                    "Split combined actions into separate items. "
-                    "If the user pastes an existing list, preserve its intent while cleaning wording. "
+                    + (
+                        "Keep exactly one item per input row, in the same order. Keep the title verbatim apart from explicit metadata. "
+                        if preserve_rows else "Split combined actions into separate items. "
+                    )
+                    + "Extract only explicitly assigned people, copying names or emails verbatim. People mentioned in actions are not assignees. "
+                    "Extract only explicit item deadlines, priority, and remarks. Copy remarks verbatim. "
+                    f"Today is {local_today().isoformat()}. Use the current year for deadlines without a year. "
                     "If a time horizon like 30 days, 60 days, 90 days, next quarter, or by a specific date is explicit, set target_date when it can be inferred reliably; otherwise null. "
                     "Do not add numbering in item titles. "
                     "Keep item titles under 220 characters."
@@ -2491,14 +2537,14 @@ def extract_list_payload_with_openai(raw_content: str, fallback_title: str) -> d
                 "content": (
                     f"Preferred list title: {fallback_title or 'Untitled List'}\n"
                     "Create one checklist from this content and return JSON only:\n"
-                    f"{raw_content.strip()}"
+                    + ("\n".join(item["title"] for item in items) if preserve_rows else raw_content.strip())
                 ),
             },
         ],
     }
     try:
-        with httpx.Client(timeout=45.0) as client:
-            response = client.post(
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={
                     "Authorization": f"Bearer {settings.openai_api_key}",
@@ -2510,13 +2556,26 @@ def extract_list_payload_with_openai(raw_content: str, fallback_title: str) -> d
         data = response.json()
         parsed = parse_json_payload(data["choices"][0]["message"]["content"])
         parsed_items = parsed.get("items", [])
+        if not isinstance(parsed_items, list) or (preserve_rows and len(parsed_items) != len(items)):
+            return fallback
         normalized_items = []
-        for item in parsed_items:
+        for index, item in enumerate(parsed_items):
             title = str(item.get("title") or "").strip()[:300]
-            notes = str(item.get("notes") or "").strip()
+            assignee = str(item.get("assignee") or "").strip()
+            source = items[index]["title"] if preserve_rows and index < len(items) else raw_content
+            if preserve_rows and title.casefold() not in source.casefold():
+                return fallback
+            if assignee and not re.search(rf"(?<!\w){re.escape(assignee)}(?!\w)", source, re.IGNORECASE):
+                assignee = ""
             if title:
-                normalized_items.append({"title": title, "notes": notes})
-        if normalized_items:
+                normalized_items.append({
+                    "title": title,
+                    "notes": str(item.get("notes") or "").strip(),
+                    "assignee": assignee,
+                    "due_date": str(item.get("due_date") or ""),
+                    "priority": str(item["priority"]) if item.get("priority") is not None else "",
+                })
+        if normalized_items and (not preserve_rows or len(normalized_items) == len(items)):
             return {
                 "title": normalize_list_title(str(parsed.get("title") or fallback_title or "Untitled List")),
                 "description": str(parsed.get("description") or "").strip(),
@@ -2528,7 +2587,7 @@ def extract_list_payload_with_openai(raw_content: str, fallback_title: str) -> d
         if isinstance(exc, httpx.HTTPStatusError):
             response_text = exc.response.text[:500]
         logger.warning("List AI parsing failed, using local fallback: %s %s", exc.__class__.__name__, response_text)
-    return extract_list_payload_locally(raw_content, fallback_title)
+    return fallback
 
 
 def resolve_default_task_targets(db: Session, org_id: int, user: User | None = None) -> tuple[Project, ActivityType]:
@@ -3745,6 +3804,87 @@ def set_work_list_members(db: Session, work_list: WorkList, org_id: int, owner_u
     db.execute(delete(WorkListMember).where(WorkListMember.work_list_id == work_list.id))
     for member_id in valid_ids:
         db.add(WorkListMember(work_list_id=work_list.id, user_id=member_id))
+
+
+def add_imported_list_items(
+    db: Session, work_list: WorkList, actor: User, items: list[dict[str, Any]],
+) -> None:
+    if not items:
+        return
+    list_id = work_list.id
+    if db.scalar(select(WorkList.id).where(WorkList.id == list_id, WorkList.is_archived.is_(False)).with_for_update()) is None:
+        raise HTTPException(status_code=404, detail="List not found")
+    db.flush()
+    member_ids = set(db.scalars(
+        select(WorkListMember.user_id).where(WorkListMember.work_list_id == list_id).with_for_update()
+    ))
+    can_share = can_manage_work_list(work_list, actor.id)
+    if not can_share and actor.id not in member_ids:
+        raise HTTPException(status_code=404, detail="List not found")
+    next_order = db.scalar(
+        select(WorkListItem.sort_order).where(WorkListItem.work_list_id == list_id)
+        .order_by(WorkListItem.sort_order.desc()).limit(1).with_for_update()
+    ) or 0
+    people = org_people(db, work_list.org_id) if any(item.get("assignee") for item in items) else []
+    imported = []
+    for row in items:
+        title = row["title"].strip()[:300]
+        if not title:
+            continue
+        notes = [row["notes"]] if row.get("notes") else []
+        name = " ".join(row.get("assignee", "").split())
+        name_key = name.casefold().lstrip("@")
+        assignee_id = None
+        if name_key:
+            matches = [
+                person for person in people
+                if name_key in {person.email.casefold(), " ".join(person.full_name.casefold().split())}
+            ]
+            if not matches:
+                matches = [person for person in people if person.full_name.casefold().split()[:1] == [name_key]]
+            if len(matches) == 1:
+                person = matches[0]
+                if person.id == work_list.owner_user_id or person.id in member_ids:
+                    assignee_id = person.id
+                elif can_share:
+                    db.add(WorkListMember(work_list=work_list, user_id=person.id))
+                    member_ids.add(person.id)
+                    assignee_id = person.id
+            if assignee_id is None:
+                notes.append(f"Requested assignee: {name}")
+        deadline = row.get("due_date", "")
+        due_date = parse_optional_date(deadline)
+        if deadline and not due_date:
+            notes.append(f"Pasted deadline: {deadline}")
+        priority = re.fullmatch(
+            r"(?:p(?:riority)?\s*:?\s*)?([0-5])", row.get("priority", ""), re.IGNORECASE
+        )
+        next_order += 1
+        item = WorkListItem(
+            work_list=work_list,
+            title=title,
+            notes="\n".join(notes),
+            assignee_user_id=assignee_id,
+            due_date=due_date,
+            priority=f"p{priority.group(1)}" if priority else "low",
+            sort_order=next_order,
+        )
+        db.add(item)
+        imported.append(item)
+    db.flush()
+    for item in imported:
+        if item.notes:
+            db.add(WorkListComment(work_list_id=work_list.id, user_id=actor.id, body=f"#{item.id} {item.notes}"))
+
+
+def list_item_deadline_state(deadline: date | None, is_completed: bool, today: date) -> str:
+    if not deadline:
+        return "unset"
+    if is_completed:
+        return "completed"
+    if deadline < today:
+        return "overdue"
+    return "due" if deadline == today else "upcoming"
 
 
 def work_list_progress(work_list: WorkList, today: date | None = None) -> dict[str, Any]:
@@ -7478,16 +7618,17 @@ def lists_page(
     )
     org_users = org_people(db, org.id)
     people_map = {person.id: person for person in org_users}
-    missing_completer_ids = {
-        item.completed_by
+    missing_person_ids = {
+        person_id
         for item in selected_items
-        if item.completed_by and item.completed_by not in people_map
+        for person_id in (item.completed_by, item.assignee_user_id)
+        if person_id and person_id not in people_map
     }
-    if missing_completer_ids:
-        historical_completers = db.scalars(
-            select(User).where(User.org_id == org.id, User.id.in_(missing_completer_ids))
+    if missing_person_ids:
+        historical_people = db.scalars(
+            select(User).where(User.org_id == org.id, User.id.in_(missing_person_ids))
         ).all()
-        people_map.update({person.id: person for person in historical_completers})
+        people_map.update({person.id: person for person in historical_people})
     participant_ids = work_list_participant_ids(selected) if selected else set()
     shared_people = [person for person in org_users if selected and person.id in {member.user_id for member in selected.members}]
     mention_people = work_list_mention_directory(
@@ -7501,6 +7642,13 @@ def lists_page(
         for item_id in comment["item_ids"]:
             if item_id in item_discussions:
                 item_discussions[item_id].append(comment)
+    today = local_today()
+    item_deadlines = {
+        item.id: (item.due_date or selected.target_date, list_item_deadline_state(
+            item.due_date or selected.target_date, item.is_completed, today
+        ))
+        for item in selected_items
+    }
     return templates.TemplateResponse(
         "lists.html",
         {
@@ -7523,6 +7671,7 @@ def lists_page(
             "older_comments_before_id": comments[0]["id"] if comments and has_older_comments else None,
             "comment_count": len(all_comments),
             "item_discussions": item_discussions,
+            "item_deadlines": item_deadlines,
             "selected_progress": work_list_progress(selected) if selected else None,
             "is_owner": bool(selected) and can_manage_work_list(selected, user.id),
             "member_ids": {member.user_id for member in selected.members} if selected else set(),
@@ -7547,7 +7696,7 @@ async def create_list_page(
     normalized_title = title.strip()[:200]
     if not normalized_title:
         raise HTTPException(status_code=400, detail="List title is required")
-    items = split_freeflow_list_input(items_text)
+    items = parse_list_item_rows(items_text)
     work_list = WorkList(
         org_id=org.id,
         owner_user_id=user.id,
@@ -7558,10 +7707,9 @@ async def create_list_page(
     )
     db.add(work_list)
     db.flush()
-    for index, item_title in enumerate(items, start=1):
-        db.add(WorkListItem(work_list_id=work_list.id, title=item_title, sort_order=index))
     if shared_with:
         set_work_list_members(db, work_list, org.id, user.id, shared_with)
+    add_imported_list_items(db, work_list, user, items)
     db.commit()
     return RedirectResponse(url=f"/{org_slug}/lists?created_list_id={work_list.id}", status_code=303)
 
@@ -7579,7 +7727,7 @@ async def create_ai_list_page(
     raw_content = plan_text.strip()
     if not raw_content:
         return RedirectResponse(url=f"/{org_slug}/lists?open_ai=1", status_code=303)
-    parsed = extract_list_payload_with_openai(raw_content, list_title.strip() or "AI List")
+    parsed = await extract_list_payload_with_openai(raw_content, list_title.strip() or "AI List")
     work_list = WorkList(
         org_id=org.id,
         owner_user_id=user.id,
@@ -7590,20 +7738,9 @@ async def create_ai_list_page(
     )
     db.add(work_list)
     db.flush()
-    for index, item in enumerate(parsed.get("items") or [], start=1):
-        title = str(item.get("title") or "").strip()[:300]
-        if not title:
-            continue
-        db.add(
-            WorkListItem(
-                work_list_id=work_list.id,
-                title=title,
-                notes=str(item.get("notes") or "").strip(),
-                sort_order=index,
-            )
-        )
     if shared_with:
         set_work_list_members(db, work_list, org.id, user.id, shared_with)
+    add_imported_list_items(db, work_list, user, parsed["items"])
     db.commit()
     return RedirectResponse(url=f"/{org_slug}/lists?created_list_id={work_list.id}", status_code=303)
 
@@ -7642,18 +7779,8 @@ async def add_bulk_list_items_page(
     work_list = work_list_detail(db, org.id, user.id, list_id)
     if not work_list:
         raise HTTPException(status_code=404, detail="List not found")
-    items = split_freeflow_list_input(items_text)
-    if not items:
-        return RedirectResponse(url=f"/{org_slug}/lists?list_id={list_id}", status_code=303)
-    next_order = len(work_list.items) + 1
-    for offset, item_title in enumerate(items):
-        db.add(
-            WorkListItem(
-                work_list_id=work_list.id,
-                title=item_title,
-                sort_order=next_order + offset,
-            )
-        )
+    parsed = await extract_list_payload_with_openai(items_text, work_list.title, preserve_rows=True)
+    add_imported_list_items(db, work_list, user, parsed["items"])
     db.commit()
     return RedirectResponse(url=f"/{org_slug}/lists?list_id={work_list.id}", status_code=303)
 
@@ -7718,16 +7845,14 @@ async def cycle_list_item_priority_page(
     if not item:
         raise HTTPException(status_code=404, detail="List item not found")
     current = str(item.priority or "low").lower()
-    try:
-        next_index = (LIST_ITEM_PRIORITIES.index(current) + 1) % len(LIST_ITEM_PRIORITIES)
-    except ValueError:
-        next_index = 0
-    item.priority = LIST_ITEM_PRIORITIES[next_index]
+    priorities = LIST_ITEM_NUMBERED_PRIORITIES if current in LIST_ITEM_NUMBERED_PRIORITIES else LIST_ITEM_PRIORITIES
+    next_index = (priorities.index(current) + 1) % len(priorities) if current in priorities else 0
+    item.priority = priorities[next_index]
     db.commit()
     return {
         "ok": True,
         "priority": item.priority,
-        "priority_label": LIST_ITEM_PRIORITY_LABELS.get(item.priority, item.priority.title()),
+        "priority_label": LIST_ITEM_PRIORITY_LABELS.get(item.priority, item.priority.upper()),
     }
 
 
@@ -7761,6 +7886,7 @@ async def update_list_page(
         "description": work_list.description or "",
         "target_date": work_list.target_date.isoformat() if work_list.target_date else "",
         "target_date_label": work_list.target_date.strftime("%d %b %Y") if work_list.target_date else "Not set",
+        "item_deadline_state": list_item_deadline_state(work_list.target_date, False, local_today()),
         "target_state": progress["target_state"],
         "target_status_label": progress["target_status_label"],
     }
@@ -7812,6 +7938,7 @@ async def toggle_list_item_page(
         "completed_at_label": format_local_datetime(item.completed_at),
         "created_at_label": item.created_at.strftime("%d %b %Y"),
         "completed_by_name": completed_by_name,
+        "deadline_state": list_item_deadline_state(item.due_date or work_list.target_date, item.is_completed, local_today()),
         "progress": progress,
         "activity": {
             "body": activity.body,
@@ -7869,6 +7996,7 @@ async def update_list_members_page(
             member_ids.append(int(raw))
         except (TypeError, ValueError):
             continue
+    db.execute(select(WorkList.id).where(WorkList.id == work_list.id).with_for_update())
     set_work_list_members(db, work_list, org.id, user.id, member_ids)
     work_list.updated_at = datetime.utcnow()
     db.commit()

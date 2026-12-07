@@ -309,6 +309,8 @@ class WorkListItem(Base):
     work_list_id: Mapped[int] = mapped_column(ForeignKey("work_lists.id"), index=True)
     title: Mapped[str] = mapped_column(String(300))
     notes: Mapped[str] = mapped_column(Text, default="")
+    assignee_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_starred: Mapped[bool] = mapped_column(Boolean, default=False)
     priority: Mapped[str] = mapped_column(String(20), default="low")
     is_completed: Mapped[bool] = mapped_column(Boolean, default=False)

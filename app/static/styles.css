@@ -2255,6 +2255,24 @@ textarea {
   color: var(--muted);
 }
 
+.list-item-assignee,
+.list-item-deadline:not([hidden]),
+.list-item-recorded-date {
+  display: block;
+}
+
+.list-item-deadline {
+  font-weight: 700;
+}
+
+[data-deadline-state="overdue"] .list-item-deadline {
+  color: #991b1b;
+}
+
+[data-deadline-state="due"] .list-item-deadline {
+  color: #854d0e;
+}
+
 .list-item-completed-by {
   font-size: 0.54rem;
   color: var(--muted);
@@ -2667,6 +2685,16 @@ textarea {
   }
 
   .compact-list-items .list-item-meta {
+    grid-column: 2;
+    grid-row: 2;
+    white-space: normal;
+  }
+
+  .compact-list-items .list-item-recorded-date {
+    display: none;
+  }
+
+  .compact-list-items .list-item-meta:not(:has(.list-item-assignee, .list-item-deadline:not([hidden]))) {
     display: none;
   }
 
@@ -2737,6 +2765,31 @@ textarea {
   font-size: 1.08rem;
   font-weight: 900;
   border-width: 2px;
+}
+
+.list-priority-button[data-priority^="p"] {
+  font-size: 0.69rem;
+}
+
+.list-priority-button.priority-p0,
+.list-priority-button.priority-p1 {
+  color: #991b1b;
+  background: #fee2e2;
+  border-color: #e9a5a5;
+}
+
+.list-priority-button.priority-p2,
+.list-priority-button.priority-p3 {
+  color: #854d0e;
+  background: #fef3c7;
+  border-color: #e6c681;
+}
+
+.list-priority-button.priority-p4,
+.list-priority-button.priority-p5 {
+  color: #155e3b;
+  background: #e0f1e7;
+  border-color: #a0c8af;
 }
 
 .list-priority-button.priority-low {
