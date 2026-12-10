@@ -29,9 +29,9 @@
         {% set planning_active = current_path.startswith('/' ~ org.slug ~ '/goals') %}
         {% set manager_active = current_path.startswith('/' ~ org.slug ~ '/manager/') or current_path == '/' ~ org.slug ~ '/admin/leaderboard' or current_path == '/' ~ org.slug ~ '/reports/monthly' %}
         {% set admin_active = current_path.startswith('/' ~ org.slug ~ '/admin/') and current_path != '/' ~ org.slug ~ '/admin/leaderboard' %}
-        {% set user_department = user.department.name|lower if user.department else '' %}
-        {% set can_manage_assets = user.role.value == 'admin' or user_department in ['it', 'information technology'] %}
-        {% set can_view_asset_reports = can_manage_assets or user_department in ['human resource', 'human resources', 'hr'] %}
+        {% set user_department = user.department.name|lower if user.department else "" %}
+        {% set can_manage_assets = can_manage_inventory(user) %}
+        {% set can_view_asset_reports = can_view_inventory_reports(user) %}
         {% set assets_active = current_path.startswith('/' ~ org.slug ~ '/inventory') or current_path.startswith('/' ~ org.slug ~ '/assets') %}
         <nav class="nav-drawer">
           <a class="sidebar-compose" href="/{{ org.slug }}/tasks/ai" title="Create tasks with AI · Alt+Shift+K">
@@ -62,7 +62,7 @@
               <a class="nav-link{% if current_path == '/' ~ org.slug ~ '/reports/work-rate' %} primary{% endif %}" href="/{{ org.slug }}/reports/work-rate" {% if current_path == '/' ~ org.slug ~ '/reports/work-rate' %}aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">%</span><span>Work Rate</span></a>
               <a class="nav-link{% if current_path == '/' ~ org.slug ~ '/reports/calendar' %} primary{% endif %}" href="/{{ org.slug }}/reports/calendar" {% if current_path == '/' ~ org.slug ~ '/reports/calendar' %}aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">□</span><span>Calendar</span></a>
               {% if user_department in ['human resource', 'human resources', 'hr'] and user.role.value == 'employee' %}<a class="nav-link{% if current_path == '/' ~ org.slug ~ '/manager/team-leaves' %} primary{% endif %}" href="/{{ org.slug }}/manager/team-leaves" {% if current_path == '/' ~ org.slug ~ '/manager/team-leaves' %}aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">◷</span><span>Team Leave Review</span></a>{% endif %}
-              {% if can_view_asset_reports %}<a class="nav-link{% if current_path.startswith('/' ~ org.slug ~ '/hr-reports') %} primary{% endif %}" href="/{{ org.slug }}/hr-reports" {% if current_path.startswith('/' ~ org.slug ~ '/hr-reports') %}aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">♙</span><span>HR Reports</span></a>{% endif %}
+              {% if can_access_hr_and_asset_exports(user) %}<a class="nav-link{% if current_path.startswith('/' ~ org.slug ~ '/hr-reports') %} primary{% endif %}" href="/{{ org.slug }}/hr-reports" {% if current_path.startswith('/' ~ org.slug ~ '/hr-reports') %}aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">♙</span><span>HR Reports</span></a>{% endif %}
             </div>
           </div>
           <div class="nav-group nav-lists-group is-expanded" data-nav-group>
@@ -445,6 +445,11 @@
         }
         if (field.type === "checkbox") {
           field.checked = Boolean(value);
+        } else if (field.multiple && Array.isArray(value)) {
+          const selected = new Set(value.map(String));
+          for (const option of field.options) {
+            option.selected = selected.has(option.value);
+          }
         } else {
           field.value = value ?? "";
         }

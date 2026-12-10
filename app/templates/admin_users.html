@@ -29,7 +29,7 @@
         <input type="search" name="q" value="{{ q }}" placeholder="Search by name or email">
       </label>
       <div class="grid-filters">
-        <label>Department
+        <label>Primary department
           <select name="department_id">
             <option value="">All</option>
             {% for department in departments %}
@@ -72,7 +72,7 @@
         <tr>
           <th>Name</th>
           <th>Email</th>
-          <th>Department</th>
+          <th>Departments</th>
           <th>Manager</th>
           <th>Role</th>
           <th>Status</th>
@@ -87,7 +87,10 @@
         <tr>
           <td><strong>{{ person.full_name }}</strong></td>
           <td>{{ person.email }}</td>
-          <td>{{ person.department.name if person.department else "Unassigned" }}</td>
+          <td>
+            {{ person.department.name if person.department else "Unassigned" }}
+            {% if person.additional_departments %}<div class="muted">Additional: {{ person.additional_departments|map(attribute="name")|join(", ") }}</div>{% endif %}
+          </td>
           <td>
             {{ manager_map.get(person.manager_id, "Unassigned") }}
           </td>
@@ -119,7 +122,7 @@
                 type="button"
                 class="button secondary small"
                 data-modal-open="user-edit-modal"
-                data-modal-payload='{{ {"_action": "/" ~ org.slug ~ "/admin/users/" ~ person.id, "full_name": person.full_name, "department_id": person.department_id, "manager_id": person.manager_id, "role": person.role.value, "is_active": person.is_active, "send_effort_reminder": person.send_effort_reminder, "receive_team_utilization_email": person.receive_team_utilization_email, "employment_start_date": person.employment_start_date.isoformat() if person.employment_start_date else "", "employment_end_date": person.employment_end_date.isoformat() if person.employment_end_date else "", "reset_password": false}|tojson|e }}'
+                data-modal-payload='{{ {"_action": "/" ~ org.slug ~ "/admin/users/" ~ person.id, "full_name": person.full_name, "department_id": person.department_id, "additional_department_ids": person.additional_departments|map(attribute="id")|list, "manager_id": person.manager_id, "role": person.role.value, "is_active": person.is_active, "send_effort_reminder": person.send_effort_reminder, "receive_team_utilization_email": person.receive_team_utilization_email, "employment_start_date": person.employment_start_date.isoformat() if person.employment_start_date else "", "employment_end_date": person.employment_end_date.isoformat() if person.employment_end_date else "", "reset_password": false}|tojson|e }}'
               >
                 Edit
               </button>
@@ -154,12 +157,21 @@
     <form method="post" class="form-grid">
       <label>Full Name<input name="full_name" required></label>
       <label>Email<input name="email" type="email" required></label>
-      <label>Department
+      <label>Primary department
         <select name="department_id">
           {% for department in departments %}
           <option value="{{ department.id }}" {% if default_department_id == department.id %}selected{% endif %}>{{ department.name }}</option>
           {% endfor %}
         </select>
+      </label>
+      {% set department_help_id = "create-department-help" %}
+      <label>Additional departments
+        <select name="additional_department_ids" multiple size="5" aria-describedby="{{ department_help_id }}">
+          {% for department in departments %}
+          <option value="{{ department.id }}">{{ department.name }}</option>
+          {% endfor %}
+        </select>
+        <small id="{{ department_help_id }}">Use Ctrl or Command to select multiple departments.</small>
       </label>
       <label>Manager
         <select name="manager_id">
@@ -194,12 +206,22 @@
     </div>
     <form method="post" class="form-grid">
       <label class="full">Full Name<input name="full_name" required></label>
-      <label>Department
+      <label>Primary department
         <select name="department_id">
           {% for department in departments %}
           <option value="{{ department.id }}">{{ department.name }}</option>
           {% endfor %}
         </select>
+      </label>
+      <input type="hidden" name="edit_additional_departments" value="true">
+      {% set department_help_id = "edit-department-help" %}
+      <label>Additional departments
+        <select name="additional_department_ids" multiple size="5" aria-describedby="{{ department_help_id }}">
+          {% for department in departments %}
+          <option value="{{ department.id }}">{{ department.name }}</option>
+          {% endfor %}
+        </select>
+        <small id="{{ department_help_id }}">Use Ctrl or Command to select multiple departments.</small>
       </label>
       <label>Manager
         <select name="manager_id">

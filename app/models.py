@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Enum as SqlEnum, ForeignKey, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Enum as SqlEnum, ForeignKey, Numeric, String, Table, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -85,6 +85,14 @@ class Department(Base):
     activity_types: Mapped[list["ActivityType"]] = relationship(back_populates="department")
 
 
+user_additional_departments = Table(
+    "user_additional_departments",
+    Base.metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("department_id", ForeignKey("departments.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -114,6 +122,9 @@ class User(Base):
 
     organization: Mapped[Organization] = relationship(back_populates="users")
     department: Mapped[Department | None] = relationship(back_populates="users")
+    additional_departments: Mapped[list[Department]] = relationship(
+        secondary=user_additional_departments, order_by=Department.name
+    )
 
 
 class AttendanceRegularization(Base):

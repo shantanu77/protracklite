@@ -3,7 +3,7 @@
 <main class="asset-report-page">
   <header class="report-heading">
     <div><p class="eyebrow">Assets · Reports</p><h1>Asset inventory</h1><p>Lifecycle, ownership and warranty overview</p></div>
-    <div class="report-heading-actions"><span class="report-snapshot">Snapshot · {{ today.strftime('%d %b %Y') }}</span><a class="button secondary" href="/{{ org.slug }}/assets/reports?export=employees">Employee CSV</a><a class="button primary" href="/{{ org.slug }}/assets/reports?export=inventory">Full inventory CSV</a></div>
+    <div class="report-heading-actions"><span class="report-snapshot">Snapshot · {{ today.strftime('%d %b %Y') }}</span>{% if can_access_hr_and_asset_exports(user) %}<a class="button secondary" href="/{{ org.slug }}/assets/reports?export=employees">Employee CSV</a><a class="button primary" href="/{{ org.slug }}/assets/reports?export=inventory">Full inventory CSV</a>{% endif %}</div>
   </header>
 
   <section class="report-kpis" aria-label="Inventory summary">
@@ -48,7 +48,17 @@
     <div class="report-table-wrap"><table class="report-table"><thead><tr><th>Asset</th><th>Device</th><th>Hardware configuration</th><th>Status</th><th>Assigned to</th><th>Location</th><th>Warranty end</th></tr></thead><tbody>
       {% for row in inventory_rows %}{% set item = row.item %}<tr>
         <td><strong class="report-asset-tag">{{ item.asset_tag }}</strong><small>{{ item.asset_category or item.asset_type|title }}</small></td>
-        <td><strong>{{ item.name }}</strong><small>{{ [item.manufacturer, item.model]|reject('equalto','')|join(' · ') or '—' }}</small></td>
+        <td><strong>{{ item.name }}</strong><small>{{ [item.manufacturer, item.model]|reject('equalto','')|join(' · ') or '—' }}</small>
+          <details>
+            <summary>Asset details</summary>
+            <dl>
+              <dt>Serial number</dt><dd>{{ item.serial_number or '—' }}</dd>
+              <dt>Configuration</dt><dd>{{ item.configuration or '—' }}</dd>
+              <dt>Purchase date</dt><dd>{{ item.purchase_date.strftime('%d %b %Y') if item.purchase_date else '—' }}</dd>
+              <dt>Allocation date</dt><dd>{{ row.allocation.allocated_at.strftime('%d %b %Y') if row.allocation and row.allocation.allocated_at else '—' }}</dd>
+            </dl>
+          </details>
+        </td>
         <td class="configuration-cell">{% if row.cpu %}<strong>{{ row.cpu }}</strong>{% endif %}<span>{% if row.ram %}{{ row.ram }}{% endif %}{% if row.storage %}{% if row.ram %} · {% endif %}{{ row.storage }}{% endif %}{% if item.os_installed %}{% if row.ram or row.storage %} · {% endif %}{{ item.os_installed }}{% endif %}{% if not row.cpu and not row.ram and not row.storage and not item.os_installed %}Not recorded{% endif %}</span></td>
         <td><span class="report-status is-{{ row.status|lower }}">{{ row.status }}</span></td><td>{{ row.employee.full_name if row.employee else '—' }}{% if row.department %}<small>{{ row.department }}</small>{% endif %}</td><td>{{ row.location or '—' }}</td>
         <td>{% if item.warranty_end %}<strong>{{ item.warranty_end.strftime('%d %b %Y') }}</strong>{% set remaining = (item.warranty_end - today).days %}<small class="{% if remaining < 0 %}is-expired{% elif remaining <= 90 %}is-due{% endif %}">{% if remaining < 0 %}Expired {{ -remaining }}d ago{% elif remaining == 0 %}Expires today{% elif remaining <= 90 %}Due in {{ remaining }}d{% else %}{{ (remaining // 30) }} months remaining{% endif %}</small>{% else %}<span class="report-muted">Not recorded</span>{% endif %}</td>

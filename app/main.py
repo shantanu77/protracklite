@@ -1805,19 +1805,37 @@ def must_be_admin_or_manager(user: User) -> None:
         raise HTTPException(status_code=403, detail="Manager access required")
 
 
-def user_is_department(user: User, *names: str) -> bool:
-    department_name = (user.department.name if user.department else "").strip().casefold()
+def department_matches(department: Department, *names: str) -> bool:
+    department_name = department.name.strip().casefold()
     normalized = re.sub(r"[^a-z0-9]+", " ", department_name).strip()
     allowed = {re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip() for name in names}
     return normalized in allowed
+
+
+def user_is_department(user: User, *names: str) -> bool:
+    return user.department is not None and department_matches(user.department, *names)
 
 
 def can_manage_inventory(user: User) -> bool:
     return user.role == Role.ADMIN or user_is_department(user, "IT", "Information Technology")
 
 
-def can_view_inventory_reports(user: User) -> bool:
+def can_access_hr_and_asset_exports(user: User) -> bool:
     return can_manage_inventory(user) or user_is_department(user, "Human Resource", "Human Resources", "HR")
+
+
+def can_view_inventory_reports(user: User) -> bool:
+    return can_access_hr_and_asset_exports(user) or any(
+        department.org_id == user.org_id and department_matches(department, "IT", "Information Technology")
+        for department in user.additional_departments
+    )
+
+
+templates.env.globals.update(
+    can_manage_inventory=can_manage_inventory,
+    can_view_inventory_reports=can_view_inventory_reports,
+    can_access_hr_and_asset_exports=can_access_hr_and_asset_exports,
+)
 
 
 def require_inventory_manager(user: User) -> None:
@@ -1825,8 +1843,8 @@ def require_inventory_manager(user: User) -> None:
         raise HTTPException(status_code=403, detail="Inventory management is available to IT and admin users")
 
 
-def require_inventory_report_access(user: User) -> None:
-    if not can_view_inventory_reports(user):
+def require_hr_and_asset_export_access(user: User) -> None:
+    if not can_access_hr_and_asset_exports(user):
         raise HTTPException(status_code=403, detail="Asset reports are available to IT, Human Resource, and admin users")
 
 
@@ -5479,7 +5497,10 @@ def inventory_reports_page(
     db: Session = Depends(get_db),
 ):
     org, user = org_user
-    require_inventory_report_access(user)
+    if not can_view_inventory_reports(user):
+        raise HTTPException(status_code=403, detail="Asset report access required")
+    if export:
+        require_hr_and_asset_export_access(user)
     items, allocation_map, employees_by_id, employees = asset_report_rows(db, org.id)
     inventory_rows = []
     employee_asset_map: dict[int, list[InventoryItem]] = {}
@@ -5631,7 +5652,7 @@ def hr_reports_page(
     db: Session = Depends(get_db),
 ):
     org, user = org_user
-    require_inventory_report_access(user)
+    require_hr_and_asset_export_access(user)
     if report not in {"workforce", "leave-attendance"}:
         raise HTTPException(400, "Choose a valid HR report")
     try:
@@ -5714,7 +5735,7 @@ def hr_reports_sync_leave(
     db: Session = Depends(get_db),
 ):
     org, user = org_user
-    require_inventory_report_access(user)
+    require_hr_and_asset_export_access(user)
     try:
         anchor = date.fromisoformat(month + "-01") if month else local_today().replace(day=1)
     except ValueError:
@@ -12335,7 +12356,7 @@ def admin_users_page(
     org, user = org_user
     must_be_admin(user)
     page_size = bounded_page_size(page_size)
-    query = select(User).options(selectinload(User.department)).where(User.org_id == org.id)
+    query = select(User).options(selectinload(User.department), selectinload(User.additional_departments)).where(User.org_id == org.id)
     search_term = (q or "").strip()
     selected_department_id = int(department_id) if department_id and department_id.isdigit() else None
     selected_role = role_filter if role_filter in {item.value for item in Role} else None
@@ -12344,7 +12365,10 @@ def admin_users_page(
         pattern = f"%{search_term}%"
         query = query.where(or_(User.full_name.ilike(pattern), User.email.ilike(pattern)))
     if selected_department_id:
-        query = query.where(User.department_id == selected_department_id)
+        query = query.where(or_(
+            User.department_id == selected_department_id,
+            User.additional_departments.any(Department.id == selected_department_id),
+        ))
     if selected_role:
         query = query.where(User.role == Role(selected_role))
     if selected_status == "active":
@@ -12501,6 +12525,16 @@ def admin_update_hierarchy(
     return RedirectResponse(url=f"/{org_slug}/admin/hierarchy?saved=1", status_code=303)
 
 
+def validate_additional_departments(
+    departments: list[Department], selected_ids: list[int], primary_id: int | None
+) -> list[Department]:
+    additional_ids = set(selected_ids) - {primary_id}
+    selected = [department for department in departments if department.id in additional_ids]
+    if len(selected) != len(additional_ids):
+        raise HTTPException(status_code=400, detail="Additional department not found")
+    return selected
+
+
 @app.post("/{org_slug}/admin/users")
 def admin_create_user(
     org_slug: str,
@@ -12513,6 +12547,7 @@ def admin_create_user(
     role: Role = Form(Role.EMPLOYEE),
     org_user: tuple[Organization, User] = Depends(get_org_user),
     db: Session = Depends(get_db),
+    additional_department_ids: list[int] | None = Form(None),
 ):
     org, user = org_user
     must_be_admin(user)
@@ -12539,12 +12574,16 @@ def admin_create_user(
             raise HTTPException(status_code=400, detail="Manager not found")
     if department is None:
         department = next((item for item in departments if item.name == DEFAULT_USER_DEPARTMENT), departments[0] if departments else None)
+    additional_departments = validate_additional_departments(
+        departments, additional_department_ids or [], department.id if department else None
+    )
     temp_password = generate_temp_password()
     new_user = User(
         org_id=org.id,
         full_name=full_name.strip(),
         email=email.strip().lower(),
         department_id=department.id if department else None,
+        additional_departments=additional_departments,
         manager_id=manager.id if manager else None,
         role=role,
         password_hash=hash_password(temp_password),
@@ -12581,6 +12620,8 @@ def admin_update_user(
     reset_password: str | None = Form(None),
     org_user: tuple[Organization, User] = Depends(get_org_user),
     db: Session = Depends(get_db),
+    additional_department_ids: list[int] | None = Form(None),
+    edit_additional_departments: bool = Form(False),
 ):
     org, user = org_user
     must_be_admin(user)
@@ -12589,8 +12630,8 @@ def admin_update_user(
     if parsed_start_date and parsed_end_date and parsed_end_date < parsed_start_date:
         raise HTTPException(400, "Employment end date cannot be before the start date")
     parsed_manager_id = parse_optional_form_int(manager_id, "Manager")
-    target = db.get(User, user_id)
-    if not target or target.org_id != org.id:
+    target = db.scalar(select(User).where(User.id == user_id, User.org_id == org.id).with_for_update())
+    if not target:
         raise HTTPException(status_code=404, detail="User not found")
     manager = None
     if parsed_manager_id is not None:
@@ -12619,6 +12660,14 @@ def admin_update_user(
         if not department or department.org_id != org.id:
             raise HTTPException(status_code=400, detail="Department not found")
         target.department_id = department.id
+    if edit_additional_departments or additional_department_ids is not None:
+        target.additional_departments = validate_additional_departments(
+            org_departments(db, org.id), additional_department_ids or [], target.department_id
+        )
+    elif department_id is not None:
+        target.additional_departments = [
+            department for department in target.additional_departments if department.id != department_id
+        ]
     active_report_count = db.scalar(select(func.count(User.id)).where(
         User.org_id == org.id, User.manager_id == target.id, User.is_active.is_(True)
     )) or 0
