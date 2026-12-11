@@ -138,7 +138,7 @@ Send one employee's report (use `--month YYYY-MM` to select a month and `--recip
 python -m app.monthly_attendance_effort --email employee@example.com --send
 ```
 
-The attendance and effort report is scheduled for all active users in the `solulever` organization at 2 PM India Standard Time on the last calendar day of each month, beginning November 2026. The timer checks on days 28–31 and sends only on the actual month end. A manual run can use `--all-enabled --org-slug solulever --send`.
+The Solulever schedule checks daily at 2 PM India Standard Time and sends the **previous month's** attendance and effort statement to active users on the first working day, using the organization's weekends and holidays. A closed-month retry can use `--all-enabled --org-slug solulever --month YYYY-MM --send`. Bulk retries skip successful deliveries and pending deliveries that need reconciliation. Reports with a failed Zoho source can be retried after the integration recovers. Users without a Zoho mapping receive a report marked with unavailable source data.
 
 Each send now creates a persistent run entry and a recipient entry with its status, attempt time, completion time, subject, and any error. Inspect recent runs or a run's per-recipient results with:
 
@@ -148,3 +148,9 @@ python -m app.email_delivery_log --run-id RUN_ID
 ```
 
 `sent` means the configured SMTP server accepted the message; it does not confirm inbox delivery. Runs made before this log was installed have no recipient-level audit record.
+
+## Monthly work appraisals
+
+The Solulever schedule checks daily at 3 PM IST and generates private drafts for the previous month on the first working day. Managers and admins can review appraisals in **Monthly Appraisal**, add context, and publish closed-month reports to the employee. Insufficient evidence is flagged without a rating. No appraisal email is sent.
+
+To pilot or retry a closed month, run `python -m app.monthly_work_report_job --org-slug solulever --month YYYY-MM`. It generates missing drafts and preserves existing reports, comments, and publication state.

@@ -1,8 +1,8 @@
 [Unit]
-Description=Send monthly attendance and effort emails on the last day at 2 PM India Standard Time
+Description=Send monthly attendance and effort emails on the first working day at 2 PM India Standard Time
 
 [Timer]
-OnCalendar=*-*-28..31 14:00:00 Asia/Kolkata
+OnCalendar=*-*-* 14:00:00 Asia/Kolkata
 Persistent=true
 Unit=protracklite-monthly-attendance-effort.service
 

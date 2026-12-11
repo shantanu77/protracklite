@@ -29,6 +29,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, case, delete, func, inspect, or_, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
@@ -1448,6 +1449,13 @@ def ensure_inventory_schema() -> None:
                     connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}"))
 
 
+def ensure_monthly_work_report_schema() -> None:
+    columns = {column["name"] for column in inspect(engine).get_columns("monthly_work_reports")}
+    if "published_at" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE monthly_work_reports ADD COLUMN published_at DATETIME NULL"))
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
@@ -1464,6 +1472,7 @@ def on_startup() -> None:
     ensure_leaves_schema()
     ensure_performance_goals_schema()
     ensure_inventory_schema()
+    ensure_monthly_work_report_schema()
     ensure_query_indexes()
     db = next(get_db())
     try:
@@ -10057,16 +10066,40 @@ async def monday_report_add_day_log(
 
 
 def monthly_report_target(db: Session, org: Organization, viewer: User, user_id: int | None) -> User:
-    if viewer.role not in {Role.MANAGER, Role.ADMIN}:
-        raise HTTPException(status_code=403, detail="Monthly appraisals are currently available to managers only")
     target_id = user_id or viewer.id
+    if target_id != viewer.id and viewer.role not in {Role.MANAGER, Role.ADMIN}:
+        raise HTTPException(status_code=403, detail="You can only view your own appraisal")
     target = db.get(User, target_id)
-    if not target or target.org_id != org.id or not target.is_active:
+    if not target or target.org_id != org.id:
         raise HTTPException(status_code=404, detail="Employee not found")
     allowed = target.id == viewer.id or viewer.role == Role.ADMIN or can_manage_user_scope(db, org.id, viewer, target.id)
     if not allowed:
         raise HTTPException(status_code=403, detail="You can only view your own or a direct report's appraisal")
     return target
+
+
+def monthly_work_report_query(org_id: int, user_id: int):
+    return select(MonthlyWorkReport).where(
+        MonthlyWorkReport.org_id == org_id, MonthlyWorkReport.user_id == user_id,
+    )
+
+
+def generate_monthly_work_report(db: Session, report: MonthlyWorkReport, manager_comment: str) -> None:
+    facts = monthly_work_facts(db, report.org_id, report.user_id, report.month_start)
+    scoring = calculate_monthly_base_score(facts, manager_comment)
+    if scoring["data_sufficiency_flag"] == "SUFFICIENT":
+        summary, rating, model_name = generate_monthly_ai_summary_with_openai(facts, manager_comment)
+    else:
+        facts["scoring"] = scoring
+        summary, rating, model_name = "Insufficient documented evidence for a monthly rating.", None, ""
+    report.month_end = date.fromisoformat(facts["period"]["end"])
+    report.facts_json = facts
+    report.summary_text = summary
+    report.rating = rating
+    report.manager_comment = manager_comment
+    report.model_name = model_name
+    report.prompt_version = MONTHLY_AI_SUMMARY_PROMPT_VERSION if model_name else ""
+    report.generated_at = datetime.utcnow()
 
 
 def parse_report_month(raw_month: str | None) -> date:
@@ -10087,18 +10120,25 @@ def monthly_report_page(
 ):
     org, viewer = org_user
     target = monthly_report_target(db, org, viewer, user_id)
+    reviewer = viewer.role == Role.ADMIN or (viewer.role == Role.MANAGER and target.id != viewer.id)
+    query = monthly_work_report_query(org.id, target.id)
+    if not reviewer:
+        query = query.where(MonthlyWorkReport.published_at.is_not(None))
+        if not month:
+            latest = db.scalar(query.order_by(MonthlyWorkReport.month_start.desc()).limit(1))
+            month = latest.month_start.strftime("%Y-%m") if latest else None
+    if not month:
+        month = (local_today().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     month_start = parse_report_month(month)
-    report = db.scalar(select(MonthlyWorkReport).where(
-        MonthlyWorkReport.org_id == org.id, MonthlyWorkReport.user_id == target.id,
-        MonthlyWorkReport.month_start == month_start,
-    ))
-    facts = report.facts_json if report and report.facts_json else monthly_work_facts(db, org.id, target.id, month_start)
-    history = db.scalars(select(MonthlyWorkReport).where(
-        MonthlyWorkReport.org_id == org.id, MonthlyWorkReport.user_id == target.id,
+    report = db.scalar(query.where(MonthlyWorkReport.month_start == month_start))
+    facts = report.facts_json if report else (
+        monthly_work_facts(db, org.id, target.id, month_start) if reviewer else {}
+    )
+    history = db.scalars(query.where(
         MonthlyWorkReport.rating.is_not(None),
     ).order_by(MonthlyWorkReport.month_start.asc())).all()
     if viewer.role == Role.ADMIN:
-        people = org_people(db, org.id)
+        people = db.scalars(select(User).where(User.org_id == org.id).order_by(User.full_name)).all()
     elif viewer.role == Role.MANAGER:
         people = [viewer, *managed_people(db, org.id, viewer)]
     else:
@@ -10135,6 +10175,7 @@ def monthly_report_page(
         "goal_summary": goal_summary,
         "rating_history": [{"month": item.month_start.strftime("%b %Y"), "rating": float(item.rating)} for item in history],
         "generated": bool(generated), "error": error or "", "ai_configured": bool(settings.openai_api_key.strip()),
+        "reviewer": reviewer, "can_publish": can_comment and month_start < local_today().replace(day=1),
     })
 
 
@@ -10149,12 +10190,15 @@ async def monthly_report_generate(
         user_id = int(str(form.get("user_id") or viewer.id))
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid employee") from None
+    must_be_admin_or_manager(viewer)
     target = monthly_report_target(db, org, viewer, user_id)
+    if viewer.role == Role.MANAGER and target.id == viewer.id:
+        raise HTTPException(status_code=403, detail="Your appraisal is prepared by a reviewer")
     month_start = parse_report_month(str(form.get("month") or ""))
-    existing = db.scalar(select(MonthlyWorkReport).where(
-        MonthlyWorkReport.org_id == org.id, MonthlyWorkReport.user_id == target.id,
-        MonthlyWorkReport.month_start == month_start,
-    ))
+    query = monthly_work_report_query(org.id, target.id).where(MonthlyWorkReport.month_start == month_start)
+    existing = db.scalar(query.with_for_update().execution_options(populate_existing=True))
+    if existing and existing.published_at:
+        raise HTTPException(status_code=409, detail="This appraisal has already been published")
     manager_comment = existing.manager_comment if existing else ""
     submitted_comment = re.sub(r"\s+", " ", str(form.get("manager_comment") or "")).strip()[:4000]
     can_comment = target.id != viewer.id and (viewer.role == Role.ADMIN or can_manage_user_scope(db, org.id, viewer, target.id))
@@ -10162,27 +10206,46 @@ async def monthly_report_generate(
         raise HTTPException(status_code=403, detail="Only the employee's manager can add manager comments")
     if can_comment and "manager_comment" in form:
         manager_comment = submitted_comment
-    facts = monthly_work_facts(db, org.id, target.id, month_start)
-    query = urlencode({"month": month_start.strftime("%Y-%m"), "user_id": target.id})
+    query_string = urlencode({"month": month_start.strftime("%Y-%m"), "user_id": target.id})
+    report = existing or MonthlyWorkReport(org_id=org.id, user_id=target.id, month_start=month_start)
     try:
-        summary, rating, model_name = generate_monthly_ai_summary_with_openai(facts, manager_comment)
+        generate_monthly_work_report(db, report, manager_comment)
     except RuntimeError as exc:
-        return RedirectResponse(url=f"/{org_slug}/reports/monthly?{query}&error={urlencode({'e': str(exc)})[2:]}", status_code=303)
-    month_end = date.fromisoformat(facts["period"]["end"])
-    if not existing:
-        existing = MonthlyWorkReport(org_id=org.id, user_id=target.id, month_start=month_start, month_end=month_end)
-        db.add(existing)
-    existing.month_end = month_end
-    existing.facts_json = facts
-    existing.summary_text = summary
-    existing.rating = rating
-    existing.manager_comment = manager_comment
-    existing.manager_comment_by = viewer.id if can_comment and "manager_comment" in form else existing.manager_comment_by
-    existing.model_name = model_name
-    existing.prompt_version = MONTHLY_AI_SUMMARY_PROMPT_VERSION
-    existing.generated_at = datetime.utcnow()
-    db.commit()
-    return RedirectResponse(url=f"/{org_slug}/reports/monthly?{query}&generated=1", status_code=303)
+        return RedirectResponse(url=f"/{org_slug}/reports/monthly?{query_string}&{urlencode({'error': str(exc)})}", status_code=303)
+    if can_comment and "manager_comment" in form:
+        report.manager_comment_by = viewer.id
+    db.add(report)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An appraisal was generated concurrently. Refresh and try again.") from None
+    return RedirectResponse(url=f"/{org_slug}/reports/monthly?{query_string}&generated=1", status_code=303)
+
+
+@app.post("/{org_slug}/reports/monthly/publish")
+def monthly_report_publish(
+    org_slug: str, user_id: int = Form(...), month: str = Form(...),
+    org_user: tuple[Organization, User] = Depends(get_org_user), db: Session = Depends(get_db),
+):
+    org, viewer = org_user
+    must_be_admin_or_manager(viewer)
+    target = monthly_report_target(db, org, viewer, user_id)
+    if target.id == viewer.id:
+        raise HTTPException(status_code=403, detail="An appraisal must be published by a reviewer")
+    month_start = parse_report_month(month)
+    if month_start >= local_today().replace(day=1):
+        raise HTTPException(status_code=400, detail="Only closed months can be published")
+    report = db.scalar(monthly_work_report_query(org.id, target.id).where(
+        MonthlyWorkReport.month_start == month_start,
+    ).with_for_update())
+    if not report:
+        raise HTTPException(status_code=404, detail="Generate the appraisal before publishing")
+    if not report.published_at:
+        report.published_at = datetime.utcnow()
+        db.commit()
+    query_string = urlencode({"month": month, "user_id": target.id})
+    return RedirectResponse(url=f"/{org_slug}/reports/monthly?{query_string}", status_code=303)
 
 
 @app.get("/{org_slug}/reports/overview", response_class=HTMLResponse)

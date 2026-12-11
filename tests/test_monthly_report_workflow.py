@@ -1,0 +1,112 @@
+import io
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from starlette.requests import Request
+
+from app import monthly_attendance_effort as attendance
+from app.database import Base
+from app.employee_dashboard import first_working_day_of_month
+from app.main import monthly_report_page, monthly_report_publish
+from app.models import EmailDeliveryLog, EmailDeliveryRun, Holiday, MonthlyWorkReport, Organization, Role, User
+from app.monthly_work_report_job import generate_drafts
+
+
+class MonthlyReportWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite://")
+        self.addCleanup(self.engine.dispose)
+        Base.metadata.create_all(self.engine)
+        self.sessions = sessionmaker(bind=self.engine)
+        self.db = self.sessions()
+        self.addCleanup(self.db.close)
+        self.org = Organization(slug="example", name="Example")
+        self.db.add(self.org)
+        self.db.flush()
+        self.admin = self.add_user("admin", role=Role.ADMIN)
+        self.employee = self.add_user("employee")
+        self.db.commit()
+
+    def add_user(self, name, **kwargs):
+        user = User(
+            org_id=self.org.id, full_name=name, email=f"{name}@example.com",
+            password_hash="test", employment_start_date=kwargs.pop("employment_start_date", date(2026, 1, 1)), **kwargs,
+        )
+        self.db.add(user)
+        return user
+
+    def test_drafts_are_private_and_retry_preserves_existing_reports(self):
+        self.add_user("new-starter", employment_start_date=date(2026, 3, 1))
+        self.db.commit()
+        request = Request({
+            "type": "http", "method": "GET", "path": "/example/reports/monthly",
+            "root_path": "", "headers": [], "query_string": b"",
+        })
+        month = date(2026, 2, 1)
+        with (
+            patch("app.main.local_today", return_value=date(2026, 3, 3)),
+            patch("app.main.generate_monthly_ai_summary_with_openai") as ai,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(generate_drafts(self.db, self.org.id, month, date(2026, 2, 28)), 0)
+            reports = self.db.scalars(select(MonthlyWorkReport)).all()
+            self.assertEqual({report.user_id for report in reports}, {self.admin.id, self.employee.id})
+            draft = next(report for report in reports if report.user_id == self.employee.id)
+            self.assertIsNone(draft.rating)
+            ai.assert_not_called()
+            view = monthly_report_page(request, month="2026-02", org_user=(self.org, self.employee), db=self.db)
+            self.assertIsNone(view.context["report"])
+            self.assertNotIn(draft.summary_text.encode(), view.body)
+            with self.assertRaises(HTTPException) as denied:
+                monthly_report_publish("example", self.employee.id, "2026-02", (self.org, self.employee), self.db)
+            self.assertEqual(denied.exception.status_code, 403)
+
+            draft.manager_comment = "Reviewed by the manager."
+            self.db.commit()
+            result = monthly_report_publish("example", self.employee.id, "2026-02", (self.org, self.admin), self.db)
+            self.assertEqual(result.status_code, 303)
+            published_at = draft.published_at
+            self.assertIsNotNone(published_at)
+            self.assertEqual(generate_drafts(self.db, self.org.id, month, date(2026, 2, 28)), 0)
+
+            view = monthly_report_page(request, org_user=(self.org, self.employee), db=self.db)
+            self.assertEqual(view.context["report"].published_at, published_at)
+            self.assertIn(b"Reviewed by the manager.", view.body)
+
+    def test_scheduled_attendance_uses_closed_month_and_skips_sent_recipient(self):
+        self.db.add(Holiday(org_id=self.org.id, holiday_date=date(2026, 3, 2), name="Holiday"))
+        self.db.add(EmailDeliveryRun(
+            id="previous", org_id=self.org.id, report_type="monthly_attendance_effort",
+            period_start=date(2026, 2, 1), period_end=date(2026, 2, 28), status="sent",
+        ))
+        self.db.flush()
+        self.db.add(EmailDeliveryLog(
+            run_id="previous", user_id=self.employee.id, recipient_email=self.employee.email, status="sent",
+        ))
+        self.db.commit()
+        self.assertFalse(first_working_day_of_month(self.db, self.org.id, date(2026, 3, 2)))
+        self.assertTrue(first_working_day_of_month(self.db, self.org.id, date(2026, 3, 3)))
+        self.assertFalse(first_working_day_of_month(self.db, self.org.id, date(2026, 3, 4)))
+        with (
+            patch("sys.argv", ["attendance", "--all-enabled", "--org-slug", "example", "--send", "--first-working-day-only"]),
+            patch.object(attendance, "SessionLocal", self.sessions),
+            patch.object(attendance, "ensure_schema"),
+            patch.object(attendance, "local_today", return_value=date(2026, 3, 3)),
+            patch.object(attendance, "start_run", return_value="retry") as start,
+            patch.object(attendance, "finish_run"),
+            patch.object(attendance, "send_logged_report") as send,
+            redirect_stdout(io.StringIO()),
+        ):
+            send.return_value = (attendance.MonthlyReport(
+                self.admin, self.org, date(2026, 2, 1), date(2026, 2, 28), [], "synced", "synced",
+            ), "Test")
+            attendance.main()
+            start.assert_called_once_with(self.org.id, "monthly_attendance_effort", date(2026, 2, 1), date(2026, 2, 28), 1)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[2].id, self.admin.id)
+            self.assertTrue(send.call_args.kwargs["require_synced_sources"])

@@ -69,6 +69,8 @@ deploy_remote() {
     install -m 644 deploy/protracklite-manager-effort-digest.timer /etc/systemd/system/protracklite-manager-effort-digest.timer
     install -m 644 deploy/protracklite-monthly-attendance-effort.service /etc/systemd/system/protracklite-monthly-attendance-effort.service
     install -m 644 deploy/protracklite-monthly-attendance-effort.timer /etc/systemd/system/protracklite-monthly-attendance-effort.timer
+    install -m 644 deploy/protracklite-monthly-work-report.service /etc/systemd/system/protracklite-monthly-work-report.service
+    install -m 644 deploy/protracklite-monthly-work-report.timer /etc/systemd/system/protracklite-monthly-work-report.timer
     systemctl daemon-reload
     systemctl enable --now protracklite-effort-reminder.timer
     systemctl disable --now protracklite-list-target-reminder.timer || true
@@ -77,6 +79,7 @@ deploy_remote() {
     systemctl enable --now protracklite-manager-effort-digest.timer
     systemctl enable --now protracklite-monthly-attendance-effort.timer
     systemctl restart protracklite
+    systemctl enable --now protracklite-monthly-work-report.timer
     systemctl enable --now protracklite-performance-digest.timer
     systemctl enable --now protracklite-team-goal-digest.timer
     systemctl --no-pager --full status protracklite

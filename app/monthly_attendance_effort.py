@@ -16,10 +16,10 @@ from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.employee_dashboard import working_calendar
-from app.email_delivery_log import begin_delivery, finish_delivery, finish_run, start_run
+from app.employee_dashboard import first_working_day_of_month, working_calendar
+from app.email_delivery_log import begin_delivery, ensure_schema, finish_delivery, finish_run, start_run
 from app.leave_approvals import apply_local_leave_approvals
-from app.models import AttendanceRegularization, Holiday, Leave, LeaveType, Organization, Task, TimeLog, User
+from app.models import AttendanceRegularization, EmailDeliveryLog, EmailDeliveryRun, Holiday, Leave, LeaveType, Organization, Task, TimeLog, User
 from app.time_utils import local_today
 from app.zoho_people import fetch_zoho_attendance_entries, fetch_zoho_employee_ids, fetch_zoho_leave_requests
 
@@ -53,12 +53,15 @@ def build_report(db, email: str, month_start: date) -> MonthlyReport | None:
     org = db.get(Organization, user.org_id)
     month_end = date(month_start.year, month_start.month, monthrange(month_start.year, month_start.month)[1])
     period_end = min(month_end, local_today())
+    mapping_status = "unavailable"
     if not user.zoho_employee_id.strip():
         directory = fetch_zoho_employee_ids(employee_emails=[user.email])
         if directory.status == "synced":
             user.zoho_employee_id = dict(directory.employee_ids).get(user.email.strip().lower(), "")
             if user.zoho_employee_id:
                 db.commit()
+        else:
+            mapping_status = directory.status
 
     attendance_result = fetch_zoho_attendance_entries(
         employee_zoho_id=user.zoho_employee_id, from_date=month_start, to_date=period_end
@@ -151,8 +154,8 @@ def build_report(db, email: str, month_start: date) -> MonthlyReport | None:
             "hours": float(effort_by_day.get(day, 0) or 0),
         })
     return MonthlyReport(user, org, month_start, period_end, rows,
-                         attendance_result.status if attendance_result else "unavailable",
-                         leave_result.status if leave_result else "unavailable")
+                         attendance_result.status if attendance_result else mapping_status,
+                         leave_result.status if leave_result else mapping_status)
 
 
 def _summary(report: MonthlyReport) -> dict:
@@ -261,7 +264,7 @@ class DeliveryLogFinalizeError(RuntimeError):
 
 def send_logged_report(
     db, run_id: str, user: User, month_start: date,
-    report: MonthlyReport | None = None, recipient: str | None = None,
+    report: MonthlyReport | None = None, recipient: str | None = None, *, require_synced_sources: bool = False,
 ) -> tuple[MonthlyReport, str]:
     destination = (recipient or user.email).strip()
     subject = f"Monthly attendance & effort · {month_start:%B %Y} · {user.full_name}"
@@ -271,6 +274,10 @@ def send_logged_report(
         report = report or build_report(db, user.email, month_start)
         if not report:
             raise RuntimeError("No active employee record")
+        if require_synced_sources and (
+            report.attendance_status not in {"synced", "unavailable"} or report.leave_status not in {"synced", "unavailable"}
+        ):
+            raise RuntimeError(f"Zoho source unavailable: attendance={report.attendance_status}, leave={report.leave_status}")
         subject, _, _ = build_message(report)
         send_report(destination, report)
         smtp_accepted = True
@@ -301,8 +308,12 @@ def main() -> None:
     parser.add_argument("--recipient", help="Delivery address; defaults to the employee email")
     parser.add_argument("--send", action="store_true", help="Send email (otherwise preview subject and summary)")
     parser.add_argument("--last-day-only", action="store_true", help="Send only when today is the last calendar day in Asia/Kolkata")
+    parser.add_argument("--first-working-day-only", action="store_true",
+                        help="Send the previous month on the organization’s first working day")
     parser.add_argument("--not-before", type=date.fromisoformat, help="Do not send before this date in Asia/Kolkata")
     args = parser.parse_args()
+    if args.first_working_day_only and (not args.all_enabled or args.month or args.last_day_only):
+        parser.error("--first-working-day-only requires --all-enabled and chooses the previous month")
     if args.last_day_only:
         local_day = datetime.now(ZoneInfo("Asia/Kolkata")).date()
         if args.not_before and local_day < args.not_before:
@@ -311,7 +322,10 @@ def main() -> None:
         if local_day.day != monthrange(local_day.year, local_day.month)[1]:
             print(f"Skipped: {local_day:%Y-%m-%d} is not the last day of the month in Asia/Kolkata.")
             return
+    today = local_today()
     month_start = _month_start(args.month)
+    if args.first_working_day_only:
+        month_start = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     with SessionLocal() as db:
         if args.all_enabled:
             if not args.org_slug:
@@ -323,6 +337,8 @@ def main() -> None:
             ))
             if not org:
                 parser.error(f"No active organization found for slug {args.org_slug}")
+            if args.first_working_day_only and not first_working_day_of_month(db, org.id, today):
+                return
             people = list(db.scalars(select(User).where(
                 User.org_id == org.id, User.is_active.is_(True)
             ).order_by(User.email.asc())))
@@ -330,13 +346,35 @@ def main() -> None:
             sent = failed = 0
             report_month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
             report_period_end = min(local_today(), report_month_end)
+            if args.send:
+                ensure_schema()
+                handled = set(db.execute(
+                    select(EmailDeliveryLog.user_id, EmailDeliveryLog.recipient_email)
+                    .join(EmailDeliveryRun, EmailDeliveryRun.id == EmailDeliveryLog.run_id)
+                    .where(
+                        EmailDeliveryRun.org_id == org.id,
+                        EmailDeliveryRun.report_type == "monthly_attendance_effort",
+                        EmailDeliveryRun.period_start == month_start,
+                        EmailDeliveryRun.period_end >= report_period_end,
+                        EmailDeliveryLog.status.in_(["sent", "pending"]),
+                    )
+                ).all())
+                skipped = sum((person.id, person.email.strip()) in handled for person in people)
+                people = [person for person in people if (person.id, person.email.strip()) not in handled]
+                if skipped:
+                    print(f"Skipped {skipped} deliveries already sent or pending reconciliation.")
+                if not people:
+                    return
             run_id = start_run(org.id, "monthly_attendance_effort", month_start,
                                report_period_end, len(people)) if args.send else None
             for person in people:
                 try:
                     if args.send:
                         try:
-                            report, subject = send_logged_report(db, run_id, person, month_start)
+                            report, subject = send_logged_report(
+                                db, run_id, person, month_start,
+                                require_synced_sources=report_period_end < today,
+                            )
                             sent += 1
                             print(f"[sent] {person.email}: {subject}")
                         except DeliveryLogFinalizeError as exc:
@@ -352,6 +390,7 @@ def main() -> None:
                     if report.attendance_status != "synced" or report.leave_status != "synced":
                         print(f"  source status: attendance={report.attendance_status}, leave={report.leave_status}")
                 except Exception as exc:
+                    db.rollback()
                     failed += 1
                     print(f"[failed] {person.email}: {exc}")
             print(f"Delivery complete: {sent} sent, {failed} failed, {len(people)} active user(s).")
@@ -361,6 +400,8 @@ def main() -> None:
                     print(f"Run log: {logged_run.id} · {logged_run.status} · {logged_run.sent_count} accepted, {logged_run.failed_count} failed")
                 except Exception as exc:
                     print(f"[run-log-pending] {run_id}: {exc}")
+            if failed:
+                raise SystemExit(1)
             return
 
         if not args.email:

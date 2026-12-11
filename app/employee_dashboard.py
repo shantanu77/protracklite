@@ -32,6 +32,11 @@ def working_calendar(db: Session, org_id: int, start: date, end: date) -> dict[d
     }
 
 
+def first_working_day_of_month(db: Session, org_id: int, day: date) -> bool:
+    calendar = working_calendar(db, org_id, day.replace(day=1), day)
+    return min(calendar, default=None) == day
+
+
 def build_employee_dashboard(db: Session, org: Any, user: Any, groups: dict, week_days: list[dict], today: date) -> dict:
     start, end = current_week_bounds(today)
     # Current-week completions include more than the history widget's old 12-row cap.

@@ -25,6 +25,9 @@
   {% if next_month <= current_month %}<a href="?month={{ next_month.strftime('%Y-%m') }}&user_id={{ target.id }}">Next →</a>{% else %}<span></span>{% endif %}
 </div>
 
+{% if not reviewer and not report %}
+<section class="panel"><p>No appraisal has been published for this month.</p></section>
+{% else %}
 <section class="panel monthly-ai-card">
   <div class="section-heading">
     <div><p class="eyebrow">AI appraisal</p><h2>{{ 'Generated summary' if report else 'Not generated yet' }}</h2></div>
@@ -32,10 +35,11 @@
   </div>
   {% if report %}
     <p class="monthly-summary">{{ report.summary_text }}</p>
-    <p class="muted">Generated {{ report.generated_at|local_datetime("%d %b %Y %I:%M %p") }}. Refreshing replaces the summary and rating with a new evidence-based version.</p>
+    <p class="muted">{% if report.published_at %}Published {{ report.published_at|local_datetime }}{% else %}Draft generated {{ report.generated_at|local_datetime }}{% endif %}</p>
   {% else %}
     <p class="empty">Generate this report to create a concise appraisal and rating from the evidence below.</p>
   {% endif %}
+  {% if reviewer and not (report and report.published_at) %}
   <form method="post" action="/{{ org.slug }}/reports/monthly/generate" class="monthly-generate-form">
     <input type="hidden" name="user_id" value="{{ target.id }}">
     <input type="hidden" name="month" value="{{ month_start.strftime('%Y-%m') }}">
@@ -49,6 +53,16 @@
     <button type="submit" {% if not ai_configured %}disabled title="AI is not configured"{% endif %}>{{ 'Refresh appraisal' if report else 'Generate appraisal' }}</button>
     {% if not ai_configured %}<span class="muted">AI generation is not configured for this workspace.</span>{% endif %}
   </form>
+  {% if can_publish and report %}
+  <form method="post" action="/{{ org.slug }}/reports/monthly/publish">
+    <input type="hidden" name="user_id" value="{{ target.id }}">
+    <input type="hidden" name="month" value="{{ month_start.strftime('%Y-%m') }}">
+    <button type="submit">Publish to employee</button>
+  </form>
+  {% endif %}
+  {% elif report and report.manager_comment %}
+  <div class="manager-comment"><strong>Manager comments</strong><p>{{ report.manager_comment }}</p></div>
+  {% endif %}
 </section>
 
 {% if facts.scoring %}
@@ -113,6 +127,7 @@
   <div class="rating-chart" role="img" aria-label="Monthly rating history out of five">
     {% for item in rating_history %}<div class="rating-column"><span>{{ "%.1f"|format(item.rating) }}</span><div class="rating-bar" style="height: {{ (item.rating / 5 * 150)|round }}px"></div><small>{{ item.month }}</small></div>{% endfor %}
   </div>
-  {% else %}<p class="empty">Generate a report to begin rating history.</p>{% endif %}
+  {% else %}<p class="empty">No ratings are available yet.</p>{% endif %}
 </section>
+{% endif %}
 {% endblock %}

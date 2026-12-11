@@ -1,0 +1,10 @@
+[Unit]
+Description=Generate monthly work appraisal drafts on the first working day at 3 PM IST
+
+[Timer]
+OnCalendar=*-*-* 15:00:00 Asia/Kolkata
+Persistent=true
+Unit=protracklite-monthly-work-report.service
+
+[Install]
+WantedBy=timers.target
