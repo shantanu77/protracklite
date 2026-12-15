@@ -129,6 +129,7 @@ app.mount("/user-content", StaticFiles(directory=str(USER_CONTENT_ROOT)), name="
 templates = Jinja2Templates(directory="app/templates")
 STYLESHEET_VERSION = hashlib.sha256(Path("app/static/styles.css").read_bytes()).hexdigest()[:12]
 templates.env.globals["stylesheet_version"] = STYLESHEET_VERSION
+templates.env.globals["hr_stylesheet_version"] = hashlib.sha256(Path("app/static/hr-reports.css").read_bytes()).hexdigest()[:12]
 templates.env.globals["dashboard_asset_version"] = hashlib.sha256(Path("app/static/dashboard.css").read_bytes() + Path("app/static/dashboard.js").read_bytes()).hexdigest()[:12]
 templates.env.globals["manager_dashboard_asset_version"] = hashlib.sha256(Path("app/static/manager_dashboard.css").read_bytes() + Path("app/static/manager_dashboard.js").read_bytes()).hexdigest()[:12]
 logger = logging.getLogger(__name__)
@@ -5651,12 +5652,86 @@ def inventory_reports_page(
     })
 
 
+def can_access_hr_employee(user: User) -> bool:
+    return user.role == Role.ADMIN or user_is_department(user, "Human Resource", "Human Resources", "HR")
+
+
+def hr_employee(db: Session, org: Organization, user: User, employee_id: int) -> User:
+    if not can_access_hr_employee(user):
+        raise HTTPException(403, "Employee attendance and work details are available to HR and administrators")
+    person = db.scalar(select(User).where(
+        User.id == employee_id, User.org_id == org.id, User.is_active.is_(True),
+    ))
+    if person is None:
+        raise HTTPException(404, "Employee not found")
+    return person
+
+
+def hr_report_month(month: str) -> date:
+    try:
+        return date.fromisoformat(month + "-01") if month else local_today().replace(day=1)
+    except ValueError:
+        raise HTTPException(400, "Choose a valid report month") from None
+
+
+def outside_employment(person: User, day: date) -> bool:
+    return bool(
+        (person.employment_start_date and day < person.employment_start_date)
+        or (person.employment_end_date and day > person.employment_end_date)
+    )
+
+
+@app.get("/{org_slug}/hr-reports/employees/{employee_id}/today")
+def hr_employee_today(
+    employee_id: int, response: Response, org_user: tuple[Organization, User] = Depends(get_org_user),
+    db: Session = Depends(get_db),
+):
+    org, user = org_user
+    person = hr_employee(db, org, user, employee_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    today = local_today()
+    if outside_employment(person, today):
+        return {"label": "Outside employment", "tone": "neutral"}
+    _, excluded = leave_working_dates(db, org.id, today, today)
+    if excluded:
+        return {"label": excluded[0]["reason"], "tone": "neutral"}
+    snapshot = capacity_snapshots(db, org.id, today, today).get((today.year, today.month))
+    leave = next((entry for entry in snapshot.leave_days_json or []
+                  if entry.get("user_id") == person.id and entry.get("date") == today.isoformat()), None) if snapshot else None
+    approved_leave = leave and str(leave.get("approval")).upper() == "APPROVED"
+    if approved_leave and float(leave.get("count") or 0) >= 1:
+        return {"label": "On leave", "tone": "leave"}
+    approval = db.scalar(select(AttendanceRegularization.id).where(
+        AttendanceRegularization.org_id == org.id, AttendanceRegularization.user_id == person.id,
+        AttendanceRegularization.attendance_date == today, AttendanceRegularization.status == "approved",
+    ))
+    attendance, _, _ = source_cache.get(
+        (org.id, person.id, "hr-today", person.zoho_employee_id, today),
+        lambda: (zoho_profile_attendance_feed(person, today, {}), ZohoLeaveListResult(status="synced")),
+    )
+    if approval or any(
+        row["date"] == today and (row["first_in_label"] != "—" or row["last_out_label"] != "—")
+        for row in attendance["rows"]
+    ):
+        label = "Working · Partial leave" if approved_leave else "Working · Leave pending" if leave else "Working"
+        return {"label": label, "tone": "working"}
+    if leave:
+        return {"label": "Partial leave" if approved_leave else "Leave pending", "tone": "leave"}
+    if attendance["status"] != "synced":
+        return {"label": "Attendance unavailable", "tone": "neutral"}
+    if not snapshot or person.id not in (snapshot.member_ids_json or []):
+        return {"label": "Leave data unavailable", "tone": "neutral"}
+    return {"label": "No attendance yet", "tone": "missing"}
+
+
 @app.get("/{org_slug}/hr-reports", response_class=HTMLResponse)
 def hr_reports_page(
     request: Request,
     report: str = "workforce",
     month: str = "",
     export: str = "",
+    q: str = "",
+    page: int = 1,
     org_user: tuple[Organization, User] = Depends(get_org_user),
     db: Session = Depends(get_db),
 ):
@@ -5664,13 +5739,8 @@ def hr_reports_page(
     require_hr_and_asset_export_access(user)
     if report not in {"workforce", "leave-attendance"}:
         raise HTTPException(400, "Choose a valid HR report")
-    try:
-        anchor = date.fromisoformat(month + "-01") if month else local_today().replace(day=1)
-    except ValueError:
-        raise HTTPException(400, "Choose a valid report month") from None
-    people = db.scalars(select(User).options(selectinload(User.department)).where(
-        User.org_id == org.id, User.is_active.is_(True)
-    ).order_by(User.full_name.asc())).all()
+    anchor = hr_report_month(month)
+    people = org_people(db, org.id)
     managers = {person.id: person.full_name for person in people}
     active_allocations = db.scalars(select(InventoryAllocation).where(
         InventoryAllocation.org_id == org.id, InventoryAllocation.returned_at.is_(None)
@@ -5725,15 +5795,148 @@ def hr_reports_page(
         return Response(content="\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
+    filtered_rows = workforce_rows
+    if report == "workforce" and q.strip():
+        term = q.strip().casefold()
+        filtered_rows = [row for row in workforce_rows if any(
+            term in value.casefold() for value in (
+                row["person"].full_name, row["person"].email,
+                row["person"].department.name if row["person"].department else "",
+            )
+        )]
+    page_size = 12
+    page_count = max(1, (len(filtered_rows) + page_size - 1) // page_size)
+    current_page = min(max(page, 1), page_count)
+    visible_rows = filtered_rows[(current_page - 1) * page_size:current_page * page_size]
+    page_query = urlencode({"month": anchor.isoformat()[:7], "q": q})
     return templates.TemplateResponse("hr_reports.html", {
         "request": request, "org": org, "user": user, "report": report, "month": anchor.strftime("%Y-%m"),
-        "workforce_rows": workforce_rows, "people_count": len(people),
+        "workforce_rows": visible_rows if report == "workforce" else workforce_rows,
+        "can_view_employees": can_access_hr_employee(user), "q": q,
+        "page": current_page, "page_count": page_count, "page_query": page_query,
+        "today": local_today(), "people_count": len(people),
         "active_count": sum(1 for person in people if person.is_active),
         "department_count": len({person.department_id for person in people if person.department_id}),
         "leave_rows": leave_rows, "leave_totals": leave_totals, "snapshot": snapshot,
         "attendance_rows": attendance_rows,
         "sync_status": capacity_sync_status(db, org.id),
-    })
+    }, headers={"Cache-Control": "private, no-store"})
+
+
+def hr_employee_attendance(db: Session, person: User, start: date, end: date, today: date):
+    feed = team_member_month_feed(db, person, start, end, today)
+    attendance = feed["attendance"] or {
+        "status": "unavailable", "message": feed["leave_message"], "rows": [],
+        "total_days": 0.0, "office_days": 0.0, "remote_days": 0.0,
+    }
+    raw_rows = {row["date"]: row for row in attendance["rows"]}
+    calendar = feed.get("calendar_days", {})
+    regularization_attendance_context(
+        db, person.org_id, person.id, attendance, start, end, include_missing_rows=True,
+        excluded_dates=team_leave_attendance_exclusions(feed), leave_calendar=calendar,
+    )
+    rows = {row["date"]: row for row in attendance["rows"]}
+    _, exclusions = leave_working_dates(db, person.org_id, start, end)
+    excluded = {date.fromisoformat(item["date"]): item["reason"] for item in exclusions}
+    days = []
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        row = rows.get(day) or raw_rows.get(day) or {}
+        mode = row.get("mode", "neutral")
+        label = row.get("mode_label", "")
+        schedule = excluded.get(day, "")
+        if outside_employment(person, day):
+            schedule = "Outside employment"
+        if schedule:
+            mode, label = (mode, f"{label} · {schedule}") if label and day not in rows else ("neutral", schedule)
+        elif mode == "upcoming" and day == today:
+            mode = "neutral"
+            label = "No attendance yet" if attendance["status"] == "synced" else "Attendance unavailable"
+        elif mode == "missing" and feed["leave_status"] != "synced":
+            mode, label = "unavailable", "Leave data unavailable"
+        days.append({
+            **row, "date": day, "mode": mode, "mode_label": label,
+            "can_correct": mode == "missing" and feed["leave_status"] == "synced",
+        })
+    return feed, attendance, days
+
+
+def hr_employee_work_metrics(db: Session, person: User, start: date, end: date, today: date):
+    visible_tasks = (Task.org_id == person.org_id, Task.is_private.is_(False))
+    assigned = (*visible_tasks, Task.assigned_to == person.id, Task.is_archived.is_(False))
+    open_task = Task.status != TaskStatus.CLOSED
+    hours = db.scalar(select(func.coalesce(func.sum(TimeLog.hours), 0)).join(Task).where(
+        *visible_tasks, TimeLog.user_id == person.id, TimeLog.log_date.between(start, min(end, today)),
+    ))
+    completed, active, overdue = db.execute(select(
+        func.count(case((and_(Task.status == TaskStatus.CLOSED,
+                              func.date(Task.closed_at).between(start, min(end, today))), 1))),
+        func.count(case((open_task, 1))),
+        func.count(case((and_(open_task, Task.end_date < today), 1))),
+    ).where(*assigned)).one()
+    return (("Hours logged this month", "%g" % float(hours)), ("Tasks completed this month", completed),
+            ("Open tasks today", active), ("Overdue tasks today", overdue))
+
+
+@app.get("/{org_slug}/hr-reports/employees/{employee_id}", response_class=HTMLResponse)
+def hr_employee_page(
+    request: Request, employee_id: int, month: str = "", q: str = "", page: int = 1,
+    regularized: int = 0, regularization_error: str = "",
+    org_user: tuple[Organization, User] = Depends(get_org_user), db: Session = Depends(get_db),
+):
+    org, user = org_user
+    person = hr_employee(db, org, user, employee_id)
+    today = local_today()
+    start = hr_report_month(month)
+    end = start.replace(day=monthrange(start.year, start.month)[1])
+    feed, attendance, days = hr_employee_attendance(db, person, start, end, today)
+    manager = db.scalar(select(User.full_name).where(User.id == person.manager_id, User.org_id == org.id))
+    assets = db.execute(
+        select(InventoryItem, InventoryAllocation.allocated_at)
+        .join(InventoryAllocation, InventoryAllocation.inventory_item_id == InventoryItem.id)
+        .where(InventoryItem.org_id == org.id, InventoryAllocation.org_id == org.id,
+               InventoryAllocation.user_id == person.id, InventoryAllocation.returned_at.is_(None))
+        .order_by(InventoryItem.asset_tag)
+    ).all()
+    return templates.TemplateResponse("hr_employee.html", {
+        "request": request, "org": org, "user": user, "person": person, "manager": manager,
+        "month": start.isoformat()[:7], "month_label": start.strftime("%B %Y"), "today": today,
+        "directory_query": urlencode({"month": start.isoformat()[:7], "q": q, "page": page}),
+        "q": q, "page": page, "days": days, "attendance": attendance, "feed": feed, "assets": assets,
+        "metrics": hr_employee_work_metrics(db, person, start, end, today),
+        "correctable_days": [row for row in days if row["can_correct"]],
+        "can_review_leave": person.id != user.id or user_is_department(user, "Human Resource", "Human Resources", "HR"),
+        "regularized": regularized == 1, "regularization_error": regularization_error[:500],
+    }, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/{org_slug}/hr-reports/employees/{employee_id}/regularize")
+def hr_employee_regularize(
+    employee_id: int, month: str = Form(...), attendance_date: date = Form(...),
+    start_time: str = Form(...), end_time: str = Form(...), q: str = Form(""), page: int = Form(1),
+    org_user: tuple[Organization, User] = Depends(get_org_user), db: Session = Depends(get_db),
+):
+    org, user = org_user
+    person = hr_employee(db, org, user, employee_id)
+    first = hr_report_month(month)
+    last = first.replace(day=monthrange(first.year, first.month)[1])
+    today = local_today()
+    params = {"month": first.isoformat()[:7], "q": q, "page": page}
+    try:
+        if not first <= attendance_date <= last or attendance_date >= today or outside_employment(person, attendance_date):
+            raise HTTPException(400, "Choose a past working day within the selected month and employment dates")
+        _, _, days = hr_employee_attendance(db, person, first, last, today)
+        if not any(row["date"] == attendance_date and row["can_correct"] for row in days):
+            raise HTTPException(409, "This day is no longer eligible for attendance correction")
+        completed, errors = apply_attendance_regularization(
+            db, org, user, person, params["month"], [attendance_date], start_time, end_time,
+        )
+        params["regularized"] = completed
+        if errors:
+            params["regularization_error"] = "; ".join(errors)[:500]
+    except HTTPException as exc:
+        params["regularization_error"] = str(exc.detail)[:500]
+    return RedirectResponse(url=f"/{org.slug}/hr-reports/employees/{person.id}?{urlencode(params)}#attendance", status_code=303)
 
 
 @app.post("/{org_slug}/hr-reports/sync-leave", status_code=202)
@@ -12235,6 +12438,19 @@ def manager_regularize_attendance(
     member = members.get(member_id)
     if member is None:
         raise HTTPException(status_code=404, detail="Team member not found")
+    completed, errors = apply_attendance_regularization(
+        db, org, manager, member, month, attendance_dates, start_time, end_time,
+    )
+    params = {"member_id": member_id, "month": month, "regularized": completed}
+    if errors:
+        params["regularization_error"] = "; ".join(errors)[:500]
+    return RedirectResponse(url=f"/{org_slug}/manager/team-leaves?{urlencode(params)}", status_code=303)
+
+
+def apply_attendance_regularization(
+    db: Session, org: Organization, manager: User, member: User, month: str,
+    attendance_dates: list[date], start_time: str, end_time: str,
+) -> tuple[int, list[str]]:
     location = "remote"
     if not re.fullmatch(r"\d{2}:\d{2}", start_time) or not re.fullmatch(r"\d{2}:\d{2}", end_time):
         raise HTTPException(status_code=400, detail="Choose valid attendance times")
@@ -12264,7 +12480,6 @@ def manager_regularize_attendance(
         AttendanceRegularization.org_id == org.id, AttendanceRegularization.user_id == member.id,
         AttendanceRegularization.attendance_date.in_(selected),
     )).all()
-    by_day = {record.attendance_date: record for record in records}
     if any(record.status == "approved" for record in records):
         raise HTTPException(status_code=409, detail="A selected day was already regularized")
     directory = fetch_zoho_employee_codes(employee_emails=[member.email])
@@ -12274,12 +12489,22 @@ def manager_regularize_attendance(
     completed = 0
     errors = []
     for day in selected:
+        # Serialize corrections for this employee before posting to Zoho.
+        db.execute(select(User.id).where(User.id == member.id).with_for_update()).scalar_one()
+        record = db.scalar(select(AttendanceRegularization).where(
+            AttendanceRegularization.org_id == org.id, AttendanceRegularization.user_id == member.id,
+            AttendanceRegularization.attendance_date == day,
+        ).with_for_update().execution_options(populate_existing=True))
+        if record and record.status == "approved":
+            db.rollback()
+            errors.append(f"{day:%d %b}: Attendance was already regularized")
+            continue
         result = add_zoho_attendance_entry(employee_code=employee_code,
                                            day=day, start_time=start_time, end_time=end_time)
         if result.status != "synced":
+            db.rollback()
             errors.append(f"{day:%d %b}: {result.error or 'Zoho rejected the entry'}")
             continue
-        record = by_day.get(day)
         if record is None:
             record = AttendanceRegularization(org_id=org.id, user_id=member.id, manager_id=manager.id, attendance_date=day)
             db.add(record)
@@ -12289,10 +12514,7 @@ def manager_regularize_attendance(
         completed += 1
     if completed:
         source_cache.invalidate(org.id, member.id)
-    params = {"member_id": member_id, "month": month, "regularized": completed}
-    if errors:
-        params["regularization_error"] = "; ".join(errors)[:500]
-    return RedirectResponse(url=f"/{org_slug}/manager/team-leaves?{urlencode(params)}", status_code=303)
+    return completed, errors
 
 
 @app.get("/{org_slug}/manager/capacity", response_class=HTMLResponse)

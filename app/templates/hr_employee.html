@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block extra_head %}<link rel="stylesheet" href="/static/hr-reports.css?v={{ hr_stylesheet_version }}">{% endblock %}
+{% block content %}
+{% set employee_url = '/' ~ org.slug ~ '/hr-reports/employees/' ~ person.id %}
+<a class="hr-back-link" href="/{{ org.slug }}/hr-reports?{{ directory_query }}">← Workforce directory</a>
+<section class="panel hr-employee-profile">
+  <div class="hr-card-identity">
+    <span class="hr-avatar" aria-hidden="true">{{ person.full_name.split()[:2]|map('first')|join|upper }}</span>
+    <div><h1>{{ person.full_name }}</h1><p>{{ person.email }}</p></div>
+  </div>
+  <dl class="hr-profile-details hr-card-details">
+    <div><dt>Department</dt><dd>{{ person.department.name if person.department else 'Unassigned' }}</dd></div>
+    <div><dt>Manager</dt><dd>{{ manager or 'Unassigned' }}</dd></div>
+    <div><dt>Location</dt><dd>{{ person.location or '—' }}</dd></div>
+    <div><dt>Access role</dt><dd>{{ person.role.value|title }}</dd></div>
+    <div><dt>Employment start</dt><dd>{{ person.employment_start_date or '—' }}</dd></div>
+    <div><dt>Employment end</dt><dd>{{ person.employment_end_date or '—' }}</dd></div>
+  </dl>
+</section>
+
+<div class="hr-report-actions">
+  <form method="get" class="hr-month-filter" action="{{ employee_url }}">
+    <input type="hidden" name="q" value="{{ q }}">
+    <input type="hidden" name="page" value="{{ page }}">
+    <label for="hr-employee-month">Report month</label>
+    <input id="hr-employee-month" name="month" type="month" value="{{ month }}" required>
+    <button class="button secondary" type="submit">View month</button>
+  </form>
+  {% if can_review_leave %}<a class="button secondary" href="/{{ org.slug }}/manager/team-leaves?member_id={{ person.id }}&month={{ month }}">Review leave requests</a>{% endif %}
+</div>
+<section aria-labelledby="hr-work-heading">
+  <h2 id="hr-work-heading" class="hr-section-heading">Protrack work</h2>
+  <div class="hr-report-stats hr-work-stats">
+    {% for label, value in metrics %}<article><strong>{{ value }}</strong><span>{{ label }}</span></article>{% endfor %}
+  </div>
+</section>
+
+<section class="panel hr-report-panel" id="attendance" aria-labelledby="hr-attendance-heading">
+  <h2 id="hr-attendance-heading">Attendance · {{ month_label }}</h2>
+  {% if regularized %}<div class="alert" role="status">Attendance regularized in Zoho People.</div>{% endif %}
+  {% if regularization_error %}<div class="alert is-error" role="alert">{{ regularization_error }}</div>{% endif %}
+  {% if attendance.status != 'synced' and days[0].date <= today %}<p>Attendance source · {{ attendance.message }}</p>{% endif %}
+  {% if feed.leave_message %}<p>{{ feed.leave_message }}</p>{% endif %}
+  {% if correctable_days %}
+  <details class="hr-correction" {% if regularization_error %}open{% endif %}>
+    <summary>Regularize attendance ({{ correctable_days|length }} eligible)</summary>
+    <form method="post" action="{{ employee_url }}/regularize" class="hr-month-filter">
+      <input type="hidden" name="month" value="{{ month }}">
+      <input type="hidden" name="q" value="{{ q }}">
+      <input type="hidden" name="page" value="{{ page }}">
+      <label>Date<select name="attendance_date" required>
+        {% for row in correctable_days %}<option value="{{ row.date }}">{{ row.date.strftime('%a, %d %b') }}</option>{% endfor %}
+      </select></label>
+      <label>Start time<input name="start_time" type="time" required></label>
+      <label>End time<input name="end_time" type="time" required></label>
+      <button class="button" type="submit">Save remote attendance</button>
+    </form>
+  </details>
+  {% endif %}
+  <div class="inventory-table-wrap">
+    <table class="hr-report-table hr-detail-table">
+      <thead><tr><th scope="col">Date</th><th scope="col">Day status</th><th scope="col">First in</th><th scope="col">Last out</th><th scope="col">Correction</th></tr></thead>
+      <tbody>
+        {% for row in days %}
+        <tr {% if row.date == today %}aria-current="date"{% endif %}>
+          <th scope="row">{{ row.date.strftime('%a, %d %b') }}</th>
+          <td><span class="hr-status" data-tone="{{ row.mode }}">{{ row.mode_label }}</span>
+            {% if row.attendance_location %}<small>{{ row.attendance_location }}</small>{% endif %}
+          </td>
+          <td>{{ row.first_in_label or '—' }}</td><td>{{ row.last_out_label or '—' }}</td>
+          <td>{{ row.request.status|title if row.request else '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel hr-report-panel" aria-labelledby="hr-assets-heading">
+  <h2 id="hr-assets-heading">Assigned assets ({{ assets|length }})</h2>
+  {% if assets %}
+  <div class="inventory-table-wrap"><table class="hr-report-table hr-detail-table">
+    <thead><tr><th scope="col">Asset</th><th scope="col">Tag</th><th scope="col">Type</th><th scope="col">Issued on</th></tr></thead>
+    <tbody>{% for item, allocated_at in assets %}<tr><th scope="row">{{ item.name }}</th><td>{{ item.asset_tag }}</td><td>{{ item.asset_type|title }}</td><td>{{ allocated_at }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>No assets currently assigned.</p>{% endif %}
+</section>
+{% endblock %}

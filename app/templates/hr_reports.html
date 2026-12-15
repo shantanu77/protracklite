@@ -1,26 +1,61 @@
 {% extends "base.html" %}
+{% block extra_head %}<link rel="stylesheet" href="/static/hr-reports.css?v={{ hr_stylesheet_version }}">{% endblock %}
 {% block content %}
-<section class="page-head"><div><p class="eyebrow">People · Organization reports</p><h1>HR Reports</h1><p>Organization-wide workforce, leave, and attendance reports.</p></div></section>
-<nav class="hr-report-tabs" role="tablist" aria-label="HR reports">
-  <a role="tab" aria-selected="{{ 'true' if report == 'workforce' else 'false' }}" class="{% if report == 'workforce' %}active{% endif %}" href="/{{ org.slug }}/hr-reports?report=workforce">Workforce directory</a>
-  <a role="tab" aria-selected="{{ 'true' if report == 'leave-attendance' else 'false' }}" class="{% if report == 'leave-attendance' %}active{% endif %}" href="/{{ org.slug }}/hr-reports?report=leave-attendance&month={{ month }}">Leave &amp; attendance</a>
+<section class="page-head"><div><h1>HR Reports</h1><p>Organization-wide workforce, leave, and attendance reports.</p></div></section>
+<nav class="hr-report-tabs" aria-label="HR reports">
+  <a aria-current="{{ 'true' if report == 'workforce' else 'false' }}" class="{% if report == 'workforce' %}active{% endif %}" href="/{{ org.slug }}/hr-reports?report=workforce&month={{ month }}">Workforce directory</a>
+  <a aria-current="{{ 'true' if report == 'leave-attendance' else 'false' }}" class="{% if report == 'leave-attendance' %}active{% endif %}" href="/{{ org.slug }}/hr-reports?report=leave-attendance&month={{ month }}">Leave &amp; attendance</a>
 </nav>
 
 {% if report == 'workforce' %}
-<div class="hr-report-actions"><span>Active employees only</span><a class="button secondary" href="/{{ org.slug }}/hr-reports?export=workforce">Download CSV</a></div>
-<div class="hr-report-stats"><article><strong>{{ people_count }}</strong><span>Active employees</span></article><article><strong>{{ department_count }}</strong><span>Departments</span></article></div>
-<section class="panel hr-report-panel"><div class="inventory-table-wrap"><table class="hr-report-table"><thead><tr><th>Employee</th><th>Department</th><th>Manager</th><th>Role</th><th>Status</th><th>Location</th><th>Start date</th><th>End date</th><th>Assets</th></tr></thead><tbody>
-{% for row in workforce_rows %}{% set person = row.person %}<tr><td><strong>{{ person.full_name }}</strong><small>{{ person.email }}</small></td><td>{{ person.department.name if person.department else '—' }}</td><td>{{ row.manager }}</td><td>{{ person.role.value|title }}</td><td>{{ 'Active' if person.is_active else 'Inactive' }}</td><td>{{ person.location or 'Noida' }}</td><td>{{ person.employment_start_date or '—' }}</td><td>{{ person.employment_end_date or '—' }}</td><td>{{ row.asset_count }}</td></tr>
-{% else %}<tr><td colspan="9" class="empty">No employees found.</td></tr>{% endfor %}</tbody></table></div></section>
+<div class="hr-report-actions">
+  <form method="get" class="hr-month-filter" role="search">
+    <input type="hidden" name="month" value="{{ month }}">
+    <label for="hr-search">Find an employee</label>
+    <input id="hr-search" name="q" type="search" value="{{ q }}" placeholder="Name, email, department">
+    <button class="button secondary" type="submit">Search</button>
+  </form>
+  <a class="button secondary" href="/{{ org.slug }}/hr-reports?export=workforce">Download CSV</a>
+</div>
+<div class="hr-directory-caption">
+  <span>{{ people_count }} active employees · {{ department_count }} departments</span>
+  {% if can_view_employees %}<span>Attendance today · {{ today.strftime('%d %b %Y') }}</span>{% endif %}
+</div>
+<section class="hr-employee-grid" aria-label="Employees">
+  {% for row in workforce_rows %}
+  {% set person = row.person %}
+  {% set detail_url = '/' ~ org.slug ~ '/hr-reports/employees/' ~ person.id %}
+  {% if can_view_employees %}<a class="hr-employee-card" href="{{ detail_url }}?{{ page_query }}&page={{ page }}">{% else %}<article class="hr-employee-card">{% endif %}
+    <div class="hr-card-identity">
+      <span class="hr-avatar" aria-hidden="true">{{ person.full_name.split()[:2]|map('first')|join|upper }}</span>
+      <div><h2>{{ person.full_name }}</h2><p>{{ person.email }}</p></div>
+      {% if can_view_employees %}<span class="hr-card-arrow" aria-hidden="true">→</span>{% endif %}
+    </div>
+    <dl class="hr-card-details">
+      <div><dt>Department</dt><dd>{{ person.department.name if person.department else 'Unassigned' }}</dd></div>
+      <div><dt>Manager</dt><dd>{{ row.manager }}</dd></div>
+    </dl>
+    <div class="hr-card-footer">
+      {% if can_view_employees %}<span class="hr-status" data-hr-status-url="{{ detail_url }}/today">Checking attendance…</span>{% endif %}
+      <span>{{ row.asset_count }} assigned asset{{ '' if row.asset_count == 1 else 's' }}</span>
+    </div>
+  {% if can_view_employees %}</a>{% else %}</article>{% endif %}
+  {% else %}<p class="panel hr-report-panel">No employees match this search.</p>{% endfor %}
+</section>
+{% if page_count > 1 %}
+<nav class="hr-pagination" aria-label="Employee pages">
+  {% if page > 1 %}<a class="button secondary" href="?{{ page_query }}&page={{ page - 1 }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ page_count }}</span>
+  {% if page < page_count %}<a class="button secondary" href="?{{ page_query }}&page={{ page + 1 }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% if can_view_employees %}<script src="/static/hr-reports.js" defer></script>{% endif %}
 {% elif report == 'leave-attendance' %}
 <div class="hr-report-actions"><form method="get" class="hr-month-filter"><input type="hidden" name="report" value="leave-attendance"><label for="hr-report-month">Report month</label><input id="hr-report-month" name="month" type="month" value="{{ month }}"><button class="button secondary" type="submit">View month</button></form><a class="button secondary" href="/{{ org.slug }}/hr-reports?report=leave-attendance&month={{ month }}&export=leave-attendance">Download leave CSV</a></div>
 <section class="panel hr-report-note"><div><strong>Leave snapshot</strong><p>{% if snapshot %}Updated {{ snapshot.synced_at|local_datetime }} · {{ leave_rows|length }} approved or pending leave days{% else %}No saved Zoho leave snapshot for this month. Sync to load approved and pending leave.{% endif %}</p></div><form method="post" action="/{{ org.slug }}/hr-reports/sync-leave"><input type="hidden" name="month" value="{{ month }}"><button class="button" type="submit" {% if sync_status.status == 'running' %}disabled{% endif %}>{{ 'Sync running…' if sync_status.status == 'running' else 'Refresh leave from Zoho' }}</button></form></section>
 {% if sync_status.error %}<p class="hr-error">{{ sync_status.error }}</p>{% endif %}
 <section class="panel hr-report-panel"><h2>Leave by employee</h2><div class="inventory-table-wrap"><table class="hr-report-table"><thead><tr><th>Employee</th><th>Department</th><th>Leave days</th></tr></thead><tbody>{% for row in workforce_rows %}<tr><td>{{ row.person.full_name }}</td><td>{{ row.person.department.name if row.person.department else '—' }}</td><td>{{ '%.1f'|format(leave_totals.get(row.person.id, 0)) }}</td></tr>{% else %}<tr><td colspan="3" class="empty">No employees found.</td></tr>{% endfor %}</tbody></table></div></section>
-<section class="panel hr-report-panel"><h2>Attendance regularization</h2><p>Shows correction requests recorded in ProtrackLite. Punch-level attendance remains in Zoho People.</p><div class="inventory-table-wrap"><table class="hr-report-table"><thead><tr><th>Employee</th><th>Date</th><th>Requested start</th><th>Status</th></tr></thead><tbody>{% for row in attendance_rows %}<tr><td>{{ row.person.full_name }}</td><td>{{ row.item.attendance_date }}</td><td>{{ row.item.start_time }}</td><td>{{ 'Closed' if row.item.closed_at else 'Open' }}</td></tr>{% else %}<tr><td colspan="4" class="empty">No regularization requests for this month.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="panel hr-report-panel"><h2>Attendance regularization</h2><p>Shows correction requests recorded in ProtrackLite. Punch-level attendance remains in Zoho People.</p><div class="inventory-table-wrap"><table class="hr-report-table"><thead><tr><th>Employee</th><th>Date</th><th>Requested start</th><th>Status</th></tr></thead><tbody>{% for row in attendance_rows %}<tr><td>{{ row.person.full_name }}</td><td>{{ row.item.attendance_date }}</td><td>{{ row.item.start_time }}</td><td>{{ row.item.status|title }}</td></tr>{% else %}<tr><td colspan="4" class="empty">No regularization requests for this month.</td></tr>{% endfor %}</tbody></table></div></section>
 {% endif %}
-<style>
-.hr-report-tabs{display:flex;gap:1.25rem;flex-wrap:wrap;margin:1rem 0 1.15rem;border-bottom:1px solid var(--border)}.hr-report-tabs a{position:relative;padding:.7rem .1rem;color:var(--muted);font-size:.76rem;font-weight:600;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}.hr-report-tabs a:hover{color:var(--text)}.hr-report-tabs a.active{color:var(--accent);border-bottom-color:var(--accent)}
-.hr-report-actions,.hr-report-note{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:.8rem 0;color:var(--muted);font-size:.75rem}.hr-month-filter{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}.hr-month-filter label{font-size:.72rem}.hr-month-filter input{max-width:170px}.hr-report-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin:.8rem 0}.hr-report-stats article{display:grid;gap:.2rem;padding:.8rem 1rem;border:1px solid var(--border);border-radius:10px;background:var(--surface)}.hr-report-stats strong{font-size:1.25rem;color:var(--text)}.hr-report-stats span,.hr-report-table small{font-size:.68rem;color:var(--muted)}.hr-report-panel{margin:.8rem 0;padding:1rem}.hr-report-panel h2{font-size:.92rem;margin:0 0 .6rem}.hr-report-panel>p,.hr-report-note p{font-size:.7rem;color:var(--muted);margin:.25rem 0}.hr-report-table{min-width:980px}.hr-report-table th,.hr-report-table td{padding:.55rem .65rem;font-size:.7rem;vertical-align:middle}.hr-report-table td small{display:block;margin-top:.15rem}.hr-report-note{padding:.85rem 1rem}.hr-error{color:var(--danger);font-size:.75rem}@media(max-width:700px){.hr-report-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.hr-report-note,.hr-report-actions{align-items:flex-start;flex-direction:column}}
-</style>
+
 {% endblock %}
