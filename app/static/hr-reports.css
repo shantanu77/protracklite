@@ -1,4 +1,4 @@
-.hr-report-tabs { display:flex; gap:1.25rem; flex-wrap:wrap; margin:1rem 0 1.15rem; border-bottom:1px solid var(--border) }
+.hr-report-tabs { display:flex; gap:1.25rem; flex-wrap:wrap; margin:1rem 0 1.15rem; border-bottom:1px solid var(--line) }
 .hr-report-tabs a { position:relative; padding:.7rem .1rem; color:var(--muted); font-size:.76rem; font-weight:600; text-decoration:none; border-bottom:2px solid transparent; margin-bottom:-1px }
 .hr-report-tabs a:hover { color:var(--text) }
 .hr-report-tabs a.active { color:var(--accent); border-bottom-color:var(--accent) }
@@ -7,7 +7,7 @@
 .hr-month-filter label { font-size:.72rem }
 .hr-month-filter input { max-width:170px }
 .hr-report-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.65rem; margin:.8rem 0 }
-.hr-report-stats article { display:grid; gap:.2rem; padding:.8rem 1rem; border:1px solid var(--border); border-radius:10px; background:var(--surface) }
+.hr-report-stats article { display:grid; gap:.2rem; padding:.8rem 1rem; border:1px solid var(--line); border-radius:10px; background:var(--card-strong) }
 .hr-report-stats strong { font-size:1.25rem; color:var(--text) }
 .hr-report-stats span,.hr-report-table small { font-size:.68rem; color:var(--muted) }
 .hr-report-panel { margin:.8rem 0; padding:1rem }
@@ -40,9 +40,9 @@
 }
 .hr-employee-card,
 .hr-employee-profile {
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--card-strong);
   padding: 1rem;
   color: var(--text);
 }
@@ -58,7 +58,7 @@ a.hr-employee-card:hover, a.hr-employee-card:focus-visible { border-color: var(-
   display: grid;
   place-items: center;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 13%, var(--card-strong));
   color: var(--text);
   font-size: .82rem;
   font-weight: 700;
@@ -81,7 +81,7 @@ a.hr-employee-card:hover, a.hr-employee-card:focus-visible { border-color: var(-
   gap: .5rem;
   padding-top: .7rem;
   margin-top: auto;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: .74rem;
 }
@@ -89,22 +89,22 @@ a.hr-employee-card:hover, a.hr-employee-card:focus-visible { border-color: var(-
   display: inline-block;
   padding: .19rem .46rem;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--muted) 12%, var(--surface));
+  background: color-mix(in srgb, var(--muted) 12%, var(--card-strong));
   color: var(--text);
   font-weight: 600;
   line-height: 1.4;
 }
-.hr-status:is([data-tone="office"], [data-tone="remote"], [data-tone="hybrid"], [data-tone="working"]) { background: color-mix(in srgb, #1e976c 18%, var(--surface)); }
-.hr-status:is([data-tone="leave"], [data-tone^="leave-"]) { background: color-mix(in srgb, #bf8b16 21%, var(--surface)); }
-.hr-status[data-tone="missing"] { background: color-mix(in srgb, var(--danger) 15%, var(--surface)); }
+.hr-status:is([data-tone="office"], [data-tone="remote"], [data-tone="hybrid"], [data-tone="working"]) { background: color-mix(in srgb, #1e976c 18%, var(--card-strong)); }
+.hr-status:is([data-tone="leave"], [data-tone^="leave-"]) { background: color-mix(in srgb, #bf8b16 21%, var(--card-strong)); }
+.hr-status[data-tone="missing"] { background: color-mix(in srgb, var(--danger) 15%, var(--card-strong)); }
 .hr-back-link { display: inline-block; margin-bottom: .8rem; }
 .hr-employee-profile h1 { font-size: clamp(1.3rem, 3vw, 1.9rem); }
 .hr-profile-details { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin-bottom: 0; }
 .hr-section-heading { font-size: 1rem; margin: 1.2rem 0 .5rem; }
 .hr-work-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .hr-detail-table { min-width: 490px; }
-.hr-detail-table tr[aria-current="date"] { background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
-.hr-correction { margin: .8rem 0; padding: .7rem; border: 1px solid var(--border); border-radius: 8px; }
+.hr-detail-table tr[aria-current="date"] { background: color-mix(in srgb, var(--accent) 8%, var(--card-strong)); }
+.hr-correction { margin: .8rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: 8px; }
 .hr-correction summary { cursor: pointer; font-size: .82rem; font-weight: 600; }
 .hr-correction form { align-items: end; margin-top: .65rem; }
 .hr-correction form label { display: grid; gap: .25rem; }
@@ -116,3 +116,6 @@ a.hr-employee-card:hover, a.hr-employee-card:focus-visible { border-color: var(-
   max-width: 100%;
   overflow-x: auto;
 }
+
+.hr-report-actions > .hr-month-filter { flex: 1; }
+.hr-report-actions > .button { flex-shrink: 0; }
