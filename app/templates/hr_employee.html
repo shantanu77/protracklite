@@ -51,8 +51,8 @@
       <label>Date<select name="attendance_date" required>
         {% for row in correctable_days %}<option value="{{ row.date }}">{{ row.date.strftime('%a, %d %b') }}</option>{% endfor %}
       </select></label>
-      <label>Start time<input name="start_time" type="time" required></label>
-      <label>End time<input name="end_time" type="time" required></label>
+      <label>Start time<input name="start_time" type="time" value="10:00" required></label>
+      <label>End time<input name="end_time" type="time" value="19:00" required></label>
       <button class="button" type="submit">Save remote attendance</button>
     </form>
   </details>

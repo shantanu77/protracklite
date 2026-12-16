@@ -65,6 +65,12 @@ class ZohoAttendanceRegularizationTests(unittest.TestCase):
         post.return_value = httpx.Response(401, json={"code": "OAUTH_SCOPE_MISMATCH"})
         self.assertEqual(submit().error, "OAUTH_SCOPE_MISMATCH")
 
+        post.return_value = httpx.Response(200, json={"response": {
+            "message": "Error occurred", "errors": {"code": 7001, "message": "Your login is disabled for this organization."},
+        }})
+        self.assertIn("disabled the attendance integration account", submit().error)
+        self.assertIn("7001", submit().error)
+
         post.return_value = httpx.Response(502, text="Bad Gateway")
         self.assertIn("HTTP 502", submit().error)
 

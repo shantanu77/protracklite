@@ -98,6 +98,14 @@ def add_zoho_attendance_entry(*, employee_code: str, day: date, start_time: str,
 def attendance_write_error(response: httpx.Response, payload: object) -> str:
     """Surface Zoho's validation messages, including nested v3 errors."""
     if isinstance(payload, dict):
+        envelope = payload.get("response")
+        nested_error = envelope.get("errors") if isinstance(envelope, dict) else None
+        if isinstance(nested_error, dict):
+            if str(nested_error.get("code")) == "7001" and "login is disabled" in str(nested_error.get("message", "")).lower():
+                return "Zoho disabled the attendance integration account. Ask a Zoho People administrator to restore its access (7001)."
+            message = nested_error.get("message") or nested_error.get("code")
+            if message:
+                return f"Zoho attendance: {message}"[:450]
         details = payload.get("details")
         errors = details.get("errors") if isinstance(details, dict) else None
         if isinstance(errors, list):
