@@ -73,11 +73,12 @@ def add_zoho_attendance_entry(*, employee_code: str, day: date, start_time: str,
             },
             timeout=30.0,
         )
-        payload = response.json()
-        if not isinstance(payload, dict):
-            return ZohoLeaveResult(status="failed", error="Zoho returned an invalid attendance response")
-        if not response.is_success or payload.get("status") != "success":
-            return ZohoLeaveResult(status="failed", error=str(payload.get("message") or "Zoho rejected the attendance entry"))
+        try:
+            payload = response.json()
+        except ValueError:
+            return ZohoLeaveResult(status="failed", error=f"Zoho returned an unreadable attendance response (HTTP {response.status_code})")
+        if not isinstance(payload, dict) or not response.is_success or payload.get("status") != "success":
+            return ZohoLeaveResult(status="failed", error=attendance_write_error(response, payload))
         data = payload.get("data")
         if not isinstance(data, dict):
             return ZohoLeaveResult(status="failed", error="Zoho did not confirm that the attendance entry was added")
@@ -92,6 +93,23 @@ def add_zoho_attendance_entry(*, employee_code: str, day: date, start_time: str,
         return ZohoLeaveResult(status="synced")
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         return ZohoLeaveResult(status="failed", error=f"Zoho attendance update failed: {exc}")
+
+
+def attendance_write_error(response: httpx.Response, payload: object) -> str:
+    """Surface Zoho's validation messages, including nested v3 errors."""
+    if isinstance(payload, dict):
+        details = payload.get("details")
+        errors = details.get("errors") if isinstance(details, dict) else None
+        if isinstance(errors, list):
+            messages = list(dict.fromkeys(
+                message.strip()
+                for item in errors if isinstance(item, dict)
+                for message in [item.get("message") or item.get("code")]
+                if isinstance(message, str) and message.strip()
+            ))
+            if messages:
+                return "Zoho attendance: " + " / ".join(messages)[:450]
+    return _zoho_error(response, payload)[:450]
 
 
 def _date_label(value: date) -> str:
