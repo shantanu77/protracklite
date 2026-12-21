@@ -29,7 +29,7 @@
     <label for="goal-plan-select">Viewing plan</label>
     <select id="goal-plan-select" name="plan_id" onchange="this.form.submit()">
       {% for plan in plans %}
-      <option value="{{ plan.id }}" {% if selected_plan and selected_plan.id == plan.id %}selected{% endif %}>{{ plan.owner_name }} · {{ plan.cycle_label }} · {{ plan.title }}</option>
+      <option value="{{ plan.id }}" {% if selected_plan and selected_plan.id == plan.id %}selected{% endif %}>{{ plan.owner_name }} · {{ plan.cycle_label }} · {{ plan.title }} ({{ plan.status_counts.completed }} complete, {{ plan.status_counts.in_progress }} in progress, {{ plan.status_counts.not_reported }} not reported)</option>
       {% endfor %}
     </select>
     <noscript><button type="submit" class="goals-secondary-action">Open</button></noscript>
@@ -83,7 +83,8 @@
         </div>
       </div>
       <div class="goals-progress-track" role="progressbar" aria-label="Overall goal completion" aria-valuenow="{{ selected_plan.achievement_percent|round|int }}" aria-valuemin="0" aria-valuemax="100"><span style="width: {{ [selected_plan.achievement_percent, 100]|min }}%"></span></div>
-      <div class="goals-progress-foot"><span>{{ selected_plan.cycle_period_label }}</span><span>{{ plan_counts.completed }} of {{ plan_counts.tasks }} tasks complete</span></div>
+      <div class="goals-progress-foot"><span>{{ selected_plan.cycle_period_label }}</span><span>{{ selected_plan.status_counts.completed }} complete · {{ selected_plan.status_counts.in_progress }} in progress · {{ selected_plan.status_counts.not_started }} not started · {{ selected_plan.status_counts.not_reported }} not reported</span></div>
+      <p>Latest reported milestone status change: {{ selected_plan.last_status_update or "None recorded" }}</p>
       {% if selected_plan.goals %}
       <div class="goals-contribution-list" aria-label="Goal contribution breakdown">
         {% for goal in selected_plan.goals %}
@@ -188,7 +189,7 @@
           <div class="goals-kpi-list">
             {% for kpi in goal.kpis %}
             <section class="goals-kpi-card">
-              <header class="goals-kpi-head"><div><p class="goals-section-kicker">{{ kpi.measurement_label }} · KPI weight {{ "%.2f"|format(kpi.weightage) }}%</p><h4>{{ kpi.title }}</h4>{% if kpi.description %}<p>{{ kpi.description }}</p>{% endif %}</div><div class="goals-kpi-score"><strong>{{ "%.1f"|format(kpi.achievement_percent) }}%</strong><small>{% if kpi.measurement_type == "checklist" %}{{ kpi.completed_items }} of {{ kpi.total_items }} tasks{% else %}{{ kpi.actual_value if kpi.actual_value is not none else "—" }} / {{ kpi.target_value if kpi.target_value is not none else "—" }} {{ kpi.unit }}{% endif %}</small></div></header>
+              <header class="goals-kpi-head"><div><p class="goals-section-kicker">{{ kpi.measurement_label }} · KPI weight {{ "%.2f"|format(kpi.weightage) }}%</p><h4>{{ kpi.title }}</h4>{% if kpi.description %}<p>{{ kpi.description }}</p>{% endif %}</div><div class="goals-kpi-score"><strong>{{ "%.1f"|format(kpi.achievement_percent) }}%</strong><small>{% if kpi.measurement_type == "checklist" %}{{ kpi.completed_items }} of {{ kpi.total_items }} complete · {{ kpi.status_counts.in_progress }} in progress · {{ kpi.status_counts.not_started }} not started · {{ kpi.status_counts.not_reported }} not reported{% else %}{{ kpi.actual_value if kpi.actual_value is not none else "—" }} / {{ kpi.target_value if kpi.target_value is not none else "—" }} {{ kpi.unit }}{% endif %}</small></div></header>
               {% if kpi.retired %}<details><summary>Retired KPI</summary>
                 <ul>{% for item in kpi["items"] %}<li>{{ item.title }} · {{ 'Completed before retirement' if item.is_completed else 'Retired' }}</li>{% endfor %}</ul>
                 </details>{% else %}
@@ -226,7 +227,7 @@
               <div class="goals-task-list">
                 {% for item in kpi["items"] %}
                 <article class="goals-task-row{% if item.is_completed %} is-completed{% endif %}">
-                  {% if selected_plan.can_update_progress and not item.retired %}<form method="post" action="/{{ org.slug }}/goals/items/{{ item.id }}/toggle" class="goals-task-toggle"><input type="checkbox" {% if item.is_completed %}checked{% endif %} aria-label="Mark {{ item.title }} {% if item.is_completed %}incomplete{% else %}complete{% endif %}" onchange="this.form.submit()"></form>{% else %}<span class="goals-task-check{% if item.is_completed %} is-checked{% endif %}" aria-hidden="true">{% if item.is_completed %}✓{% endif %}</span>{% endif %}
+                  {% if selected_plan.can_update_progress and not item.retired %}<form method="post" action="/{{ org.slug }}/goals/items/{{ item.id }}/status"><select name="status" aria-label="Milestone status: {{ item.title }}" onchange="this.form.submit()">{% if item.progress_status == "not_reported" %}<option value="" selected disabled>Not reported</option>{% endif %}{% for code, label in [("not_started", "Not started"), ("in_progress", "In progress"), ("completed", "Completed")] %}<option value="{{ code }}" {% if item.progress_status == code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><noscript><button type="submit">Save</button></noscript></form>{% else %}<span>{{ item.progress_status_label }}</span>{% endif %}
                   <div class="goals-task-copy"><strong>{{ item.title }}</strong>{% if item.notes %}<small>{{ item.notes }}</small>{% endif %}<small class="goals-task-meta">{% if item.target_date_label %}Due {{ item.target_date_label }} · {% endif %}Added by {{ item.created_by_name }}{% if item.is_completed and item.completed_at_label %} · Completed {{ item.completed_at_label }}{% if item.completed_by_name %} by {{ item.completed_by_name }}{% endif %}{% endif %}</small>
                     {% if selected_plan.can_update_progress and not item.retired and (user.role.value in ["admin", "manager"] or (user.id == selected_plan.user_id and user.id == item.created_by and not item.is_completed)) %}<details class="goals-item-edit"><summary>Edit task</summary><form method="post" action="/{{ org.slug }}/goals/items/{{ item.id }}/update" class="goals-form-grid"><label class="goals-field-wide">Task title<input name="title" value="{{ item.title }}" required></label><label class="goals-field-wide">Notes<textarea name="notes" rows="2">{{ item.notes }}</textarea></label><label>Due date<input type="date" name="target_date"></label><label>Due date<input type="date" name="target_date" value="{{ item.target_date }}"></label><div class="goals-form-actions goals-field-wide"><button type="submit" class="goals-secondary-action">Save task</button><button {% if selected_plan.structure_locked %}hidden{% endif %} type="submit" class="goals-danger-action" formaction="/{{ org.slug }}/goals/items/{{ item.id }}/delete" formnovalidate onclick="return confirm('Delete this KPI task?');">Delete task</button></div></form></details>{% endif %}
                   </div>
