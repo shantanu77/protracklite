@@ -504,6 +504,8 @@ class PerformanceKPIItem(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     is_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    progress_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    progress_status_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     target_date: Mapped[date | None] = mapped_column(Date, nullable=True)
