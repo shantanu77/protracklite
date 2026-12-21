@@ -16,8 +16,9 @@
   </form>
 </div>
 
-{% if generated %}<div class="notice success">Monthly appraisal generated from the latest documented facts.</div>{% endif %}
-{% if error %}<div class="notice error">{{ error }}</div>{% endif %}
+{% set unrated = report and report.rating is none and facts.scoring and facts.scoring.data_sufficiency_flag == 'INSUFFICIENT_EVIDENCE' %}
+{% if generated %}<div role="status" class="alert alert-success" data-generation-result>Draft saved for {{ month_start.strftime('%B %Y') }}{% if unrated %} without a rating{% endif %}.</div>{% endif %}
+{% if error %}<div role="alert" class="alert" data-generation-result>{{ error }}</div>{% endif %}
 
 <div class="monthly-period-nav">
   <a href="?month={{ previous_month.strftime('%Y-%m') }}&user_id={{ target.id }}">← Previous</a>
@@ -30,11 +31,24 @@
 {% else %}
 <section class="panel monthly-ai-card">
   <div class="section-heading">
-    <div><p class="eyebrow">AI appraisal</p><h2>{{ 'Generated summary' if report else 'Not generated yet' }}</h2></div>
+    <div><p class="eyebrow">{{ 'Work summary' if unrated else 'AI appraisal' }}</p><h2>{{ 'Generated summary' if report else 'Not generated yet' }}</h2></div>
     {% if report and report.rating is not none %}<div class="monthly-rating"><strong>{{ "%.1f"|format(report.rating|float) }}</strong><span>out of 5</span></div>{% endif %}
   </div>
   {% if report %}
     <p class="monthly-summary">{{ report.summary_text }}</p>
+    {% if unrated %}
+    <div class="notice warning">
+      <strong>No rating assigned.</strong>
+      {% if not facts.scoring.eligible_task_count %}
+        No tasks were due or completed this month.
+      {% else %}
+        {% if facts.scoring.weekly_focus_count < 2 %}Weekly focus notes recorded: {{ facts.scoring.weekly_focus_count }} of 2 required.{% endif %}
+        {% if facts.scoring.meaningful_description_count * 2 < facts.scoring.eligible_task_count and report.manager_comment|trim|length < 30 %}
+          Add at least 30 characters of manager context or descriptions of at least 30 characters for half of the eligible tasks.
+        {% endif %}
+      {% endif %}
+    </div>
+    {% endif %}
     <p class="muted">{% if report.published_at %}Published {{ report.published_at|local_datetime }}{% else %}Draft generated {{ report.generated_at|local_datetime }}{% endif %}</p>
   {% else %}
     <p class="empty">Generate this report to create a concise appraisal and rating from the evidence below.</p>
@@ -52,7 +66,31 @@
     {% endif %}
     <button type="submit" {% if not ai_configured %}disabled title="AI is not configured"{% endif %}>{{ 'Refresh appraisal' if report else 'Generate appraisal' }}</button>
     {% if not ai_configured %}<span class="muted">AI generation is not configured for this workspace.</span>{% endif %}
+    <div role="status" data-generation-progress hidden>
+      <progress aria-label="Generating monthly report"></progress>
+      Preparing the {{ month_start.strftime('%B %Y') }} report for {{ target.full_name }}. Please keep this page open.
+    </div>
   </form>
+  <script>
+    (() => {
+      const form = document.querySelector(".monthly-generate-form");
+      const button = form.querySelector("button");
+      const label = button.textContent;
+      const progress = form.querySelector("[data-generation-progress]");
+      const setBusy = busy => {
+        button.textContent = busy ? "Generating…" : label;
+        progress.hidden = !busy;
+        document.querySelectorAll("[data-generation-result]").forEach(el => el.hidden = busy);
+        document.querySelectorAll(".monthly-ai-card form button").forEach(el => el.disabled = busy);
+      };
+      if (button.disabled) return;
+      form.addEventListener("submit", event => {
+        if (!progress.hidden) return event.preventDefault();
+        setBusy(true);
+      });
+      window.addEventListener("pageshow", () => setBusy(false));
+    })();
+  </script>
   {% if can_publish and report %}
   <form method="post" action="/{{ org.slug }}/reports/monthly/publish">
     <input type="hidden" name="user_id" value="{{ target.id }}">
@@ -65,7 +103,7 @@
   {% endif %}
 </section>
 
-{% if facts.scoring %}
+{% if facts.scoring and not unrated %}
 <section class="panel monthly-score-breakdown">
   <div class="section-heading"><div><p class="eyebrow">Transparent hybrid score</p><h2>How this rating was formed</h2></div><span class="badge {{ 'success' if facts.scoring.data_sufficiency_flag == 'SUFFICIENT' else 'warning' }}">{{ facts.scoring.data_sufficiency_flag|replace('_', ' ') }}</span></div>
   <div class="monthly-score-grid">
@@ -80,7 +118,7 @@
   <p class="muted">Eligible: {{ facts.scoring.eligible_task_count }} tasks · Completed: {{ facts.scoring.completed_task_count }} · On time: {{ facts.scoring.on_time_task_count }}/{{ facts.scoring.timeliness_task_count }} with known due dates · Rework: {{ facts.scoring.total_rework_count }}</p>
   {% if facts.score_explanation and facts.score_explanation.evidence_citations %}<div class="monthly-citations"><strong>Adjustment evidence</strong>{% for item in facts.score_explanation.evidence_citations %}<p><span class="chip">{{ item.task_id }}</span> {{ item.reason }}</p>{% endfor %}</div>{% endif %}
 </section>
-{% elif report %}
+{% elif report and not unrated %}
 <div class="notice warning">This report uses the previous AI-only rating method. Refresh it to apply the transparent hybrid rubric.</div>
 {% endif %}
 

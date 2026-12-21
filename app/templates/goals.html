@@ -18,6 +18,9 @@
     </div>
   </header>
 
+  {% if activation_email_failed %}
+  <div role="alert" class="alert">The plan is active, but the notification email failed. Please notify the employee directly.</div>
+  {% endif %}
   {% if shared_goals %}
   <section class="goals-side-card">
     <h2>Shared goal discussions</h2>

@@ -23,6 +23,8 @@ from urllib.parse import urlencode
 import bleach
 import httpx
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
+from starlette.datastructures import FormData
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -6499,6 +6501,7 @@ def goals_page(
     plan_id: int | None = None,
     org_user: tuple[Organization, User] = Depends(get_org_user),
     db: Session = Depends(get_db),
+    activation_email: str | None = None,
 ):
     org, user = org_user
     summaries = performance_plan_summaries(db, org.id, user)
@@ -6530,6 +6533,7 @@ def goals_page(
             "request": request,
             "org": org,
             "user": user,
+            "activation_email_failed": activation_email == "failed",
             "plans": summaries,
             "shared_goals": shared_goals,
             "selected_plan": selected_plan_payload,
@@ -6872,6 +6876,20 @@ def update_performance_plan_page(
     return RedirectResponse(url=f"/{org_slug}/goals?plan_id={plan.id}", status_code=303)
 
 
+def send_goal_activation_email(org: Organization, plan: PerformancePlan, owner: User) -> None:
+    if (plan.org_id != org.id or owner.org_id != org.id or plan.user_id != owner.id
+            or not owner.is_active or plan.status != PERFORMANCE_PLAN_STATUS_ACTIVE):
+        raise ValueError("Expected an active plan and its active owner")
+    goals = sorted(plan.goals, key=lambda goal: (goal.sort_order, goal.id))
+    url = f"{app_base_url()}/{org.slug}/goals?plan_id={plan.id}"
+    body = "\n".join([
+        f"Hi {owner.full_name},", "", f"Your goal plan for {plan.cycle_label or plan.year} is active.",
+        plan.title, "", *(f"• {goal.title}" for goal in goals), "",
+        "Open your plan to review the KPIs and update your progress.", url, "", "ProtrackLite",
+    ])
+    send_email(owner.email, "ProtrackLite | Your goal plan is active", body)
+
+
 @app.post("/{org_slug}/goals/plans/{plan_id}/finalize")
 def finalize_performance_plan_page(
     org_slug: str,
@@ -6891,8 +6909,15 @@ def finalize_performance_plan_page(
     plan.status = PERFORMANCE_PLAN_STATUS_ACTIVE
     plan.activated_at = datetime.utcnow()
     record_performance_event(db, plan, user, "plan_activated")
+    owner = db.get(User, plan.user_id)
     db.commit()
-    return RedirectResponse(url=f"/{org_slug}/goals?plan_id={plan.id}", status_code=303)
+    redirect = f"/{org_slug}/goals?plan_id={plan.id}"
+    try:
+        send_goal_activation_email(org, plan, owner)
+    except (OSError, ValueError):
+        logger.exception("Goal activation email failed for plan %s", plan.id)
+        redirect += "&activation_email=failed"
+    return RedirectResponse(url=redirect, status_code=303)
 
 
 @app.post("/{org_slug}/goals/plans/{plan_id}/reopen")
@@ -10294,7 +10319,14 @@ def generate_monthly_work_report(db: Session, report: MonthlyWorkReport, manager
         summary, rating, model_name = generate_monthly_ai_summary_with_openai(facts, manager_comment)
     else:
         facts["scoring"] = scoring
-        summary, rating, model_name = "Insufficient documented evidence for a monthly rating.", None, ""
+        rating, model_name = None, ""
+        summary = (
+            f"{report.month_start:%B %Y} · {facts['completed_count']} of {facts['task_count']} "
+            f"documented tasks completed. Logged effort was {facts['effort']['logged_hours']} hours."
+        )
+        delivered = [item["name"] for item in facts["delivered_results"]]
+        if delivered:
+            summary += " Completed work included " + ", ".join(delivered[:5]) + "."
     report.month_end = date.fromisoformat(facts["period"]["end"])
     report.facts_json = facts
     report.summary_text = summary
@@ -10377,7 +10409,8 @@ def monthly_report_page(
         "facts": facts, "report": report, "can_comment": can_comment,
         "goal_summary": goal_summary,
         "rating_history": [{"month": item.month_start.strftime("%b %Y"), "rating": float(item.rating)} for item in history],
-        "generated": bool(generated), "error": error or "", "ai_configured": bool(settings.openai_api_key.strip()),
+        "generated": bool(generated and reviewer and report and not report.published_at),
+        "error": error or "", "ai_configured": bool(settings.openai_api_key.strip()),
         "reviewer": reviewer, "can_publish": can_comment and month_start < local_today().replace(day=1),
     })
 
@@ -10387,8 +10420,11 @@ async def monthly_report_generate(
     org_slug: str, request: Request,
     org_user: tuple[Organization, User] = Depends(get_org_user), db: Session = Depends(get_db),
 ):
+    return await run_in_threadpool(save_monthly_report, org_slug, await request.form(), org_user, db)
+
+
+def save_monthly_report(org_slug: str, form: FormData, org_user: tuple[Organization, User], db: Session):
     org, viewer = org_user
-    form = await request.form()
     try:
         user_id = int(str(form.get("user_id") or viewer.id))
     except ValueError:

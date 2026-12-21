@@ -194,7 +194,13 @@ class PerformanceGoalTests(unittest.TestCase):
         self.db.add(plan)
         self.db.commit()
 
-        finalize_performance_plan_page("goals-example", plan.id, (self.org, self.manager), self.db)
+        with patch("app.main.send_email") as send:
+            finalize_performance_plan_page("goals-example", plan.id, (self.org, self.manager), self.db)
+            send.assert_called_once()
+            recipient, _, body = send.call_args.args
+            self.assertEqual(recipient, self.employee.email)
+            self.assertIn("Delivery", body)
+            self.assertIn(f"/goals-example/goals?plan_id={plan.id}", body)
         self.assertEqual(plan.status, "active")
         submit_performance_plan_page(
             "goals-example", plan.id, "Delivered the agreed release.", (self.org, self.employee), self.db

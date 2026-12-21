@@ -2,17 +2,19 @@ import io
 import unittest
 from contextlib import redirect_stdout
 from datetime import date
+from decimal import Decimal
 from unittest.mock import patch
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
+from starlette.datastructures import FormData
 from starlette.requests import Request
 
 from app import monthly_attendance_effort as attendance
 from app.database import Base
 from app.employee_dashboard import first_working_day_of_month
-from app.main import monthly_report_page, monthly_report_publish
+from app.main import monthly_report_page, monthly_report_publish, save_monthly_report
 from app.models import EmailDeliveryLog, EmailDeliveryRun, Holiday, MonthlyWorkReport, Organization, Role, User
 from app.monthly_work_report_job import generate_drafts
 
@@ -40,6 +42,30 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
         self.db.add(user)
         return user
 
+    def test_refresh_uses_existing_draft_and_rates_only_with_evidence(self):
+        form = FormData({"user_id": str(self.employee.id), "month": "2026-02"})
+        facts = {
+            "period": {"end": "2026-02-28"}, "task_count": 1, "completed_count": 1,
+            "delivered_results": [{"name": "Release"}], "effort": {"logged_hours": 4},
+            "scoring_tasks": [{"completed_in_month": True, "description": "Documented release and migration steps"}],
+        }
+        with (
+            patch("app.main.local_today", return_value=date(2026, 3, 3)),
+            patch("app.main.monthly_work_facts", return_value=facts),
+            patch("app.main.generate_monthly_ai_summary_with_openai") as ai,
+        ):
+            result = save_monthly_report("example", form, (self.org, self.admin), self.db)
+            self.assertIn("generated=1", result.headers["location"])
+            draft = self.db.scalars(select(MonthlyWorkReport)).one()
+            self.assertIn("Release", draft.summary_text)
+            self.assertIsNone(draft.rating)
+            ai.assert_not_called()
+            facts["weekly_focus"] = [{"focus": "Release"}, {"focus": "Migration"}]
+            ai.return_value = ("Summary", Decimal("4.0"), "model")
+            save_monthly_report("example", form, (self.org, self.admin), self.db)
+            self.assertEqual(self.db.scalars(select(MonthlyWorkReport)).one().rating, Decimal("4.0"))
+            ai.assert_called_once()
+
     def test_drafts_are_private_and_retry_preserves_existing_reports(self):
         self.add_user("new-starter", employment_start_date=date(2026, 3, 1))
         self.db.commit()
@@ -59,6 +85,13 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
             draft = next(report for report in reports if report.user_id == self.employee.id)
             self.assertIsNone(draft.rating)
             ai.assert_not_called()
+            review = monthly_report_page(request, month="2026-02", user_id=self.employee.id,
+                                         generated=1, org_user=(self.org, self.admin), db=self.db)
+            self.assertIn(b"without a rating", review.body)
+            self.assertIn(b"0 of 0 documented tasks", review.body)
+            self.assertIn(b"No tasks were due", review.body)
+            self.assertIn(b"data-generation-progress", review.body)
+            self.assertNotIn(b"Pending", review.body)
             view = monthly_report_page(request, month="2026-02", org_user=(self.org, self.employee), db=self.db)
             self.assertIsNone(view.context["report"])
             self.assertNotIn(draft.summary_text.encode(), view.body)
