@@ -30,6 +30,9 @@ from app.main import (
     start_performance_review_page,
     submit_performance_plan_page,
     toggle_performance_kpi_item_page,
+    set_performance_kpi_item_status_page,
+    performance_item_status,
+    performance_plan_item_tracking,
     validate_plan_for_activation,
 )
 from app.performance_digest import run_digests, run_team_digests
@@ -297,7 +300,7 @@ class PerformanceGoalTests(unittest.TestCase):
             self.assertEqual(run_digests(now=now), 0)
             send.assert_called_once()
             body = send.call_args.args[2]
-            self.assertIn("[Open] Follow up", body)
+            self.assertIn("[Not reported] Follow up", body)
             self.assertIn("at least 7 days", body)
             self.assertIn("is due 24 Nov 2026", body)
             html_by_recipient = {call.args[0]: call.args[3] for call in send.call_args_list}
@@ -336,6 +339,46 @@ class PerformanceGoalTests(unittest.TestCase):
         self.assertIn("No goals defined", html)
         self.assertIn(f"/goals?plan_id={plan.id}", html)
         self.assertNotIn("Indirect report", body)
+
+    def test_explicit_milestone_status_preserves_weight_and_legacy_unknown(self):
+        plan = self.make_active_plan()
+        item = plan.goals[0].kpis[0].items[1]
+        self.assertEqual(performance_item_status(item), "not_reported")
+        before = calculate_goal_achievement_percent(plan.goals[0])
+        set_performance_kpi_item_status_page(self.org.slug, item.id, "in_progress",
+                                             (self.org, self.employee), self.db)
+        self.assertEqual(performance_item_status(item), "in_progress")
+        self.assertEqual(calculate_goal_achievement_percent(plan.goals[0]), before)
+        self.assertEqual(performance_plan_item_tracking(plan)["status_counts"]["in_progress"], 1)
+        revision, stamp = plan.revision, item.progress_status_updated_at
+        set_performance_kpi_item_status_page(self.org.slug, item.id, "in_progress",
+                                             (self.org, self.employee), self.db)
+        self.assertEqual((plan.revision, item.progress_status_updated_at), (revision, stamp))
+        request = Request({"type": "http", "path": f"/{self.org.slug}/goals", "headers": []})
+        page = goals_page(request, plan.id, (self.org, self.employee), self.db)
+        self.assertIn(b'In progress', page.body)
+        self.assertIn(b'/status', page.body)
+        set_performance_kpi_item_status_page(self.org.slug, item.id, "completed",
+                                             (self.org, self.employee), self.db)
+        self.assertTrue(item.is_completed)
+        self.assertGreater(calculate_goal_achievement_percent(plan.goals[0]), before)
+        toggle_performance_kpi_item_page(self.org.slug, item.id, (self.org, self.employee), self.db)
+        self.assertEqual(performance_item_status(item), "not_reported")
+        self.assertFalse(item.is_completed)
+
+    def test_status_update_permissions_and_retirement(self):
+        plan = self.make_active_plan()
+        item = plan.goals[0].kpis[0].items[1]
+        with self.assertRaises(HTTPException) as denied:
+            set_performance_kpi_item_status_page(self.org.slug, item.id, "in_progress",
+                                                 (self.org, self.outsider), self.db)
+        self.assertEqual(denied.exception.status_code, 403)
+        item.retired_at = datetime.utcnow()
+        self.db.commit()
+        with self.assertRaises(HTTPException) as denied:
+            set_performance_kpi_item_status_page(self.org.slug, item.id, "in_progress",
+                                                 (self.org, self.employee), self.db)
+        self.assertEqual(denied.exception.status_code, 409)
 
     def make_active_plan(self):
         previous_week = datetime(2026, 11, 14, 12)
