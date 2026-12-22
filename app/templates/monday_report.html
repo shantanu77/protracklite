@@ -423,9 +423,10 @@
       <button type="button" class="button subtle-button" data-modal-open="backlog-to-week-modal">Add From Backlog</button>
     </div>
   </div>
-  <form method="post" action="/{{ org.slug }}/reports/monday/week-plan/focus-note" class="monday-plan-focus-form">
+  <form id="weekly-focus" method="post" action="/{{ org.slug }}/reports/monday/week-plan/focus-note" class="monday-plan-focus-form">
     <label class="full">
       <span class="monday-task-detail-label">Weekly Focus Note</span>
+      <small class="muted">For a monthly rating, save a note in at least two different weeks each month. Saving again updates this week’s note.</small>
       <input type="text" name="focus_note" value="{{ report.weekly_task_plan.focus_note }}" maxlength="255" placeholder="Main focus for the week, risks, or support needed.">
     </label>
     <button type="submit" class="button subtle-button">Save</button>

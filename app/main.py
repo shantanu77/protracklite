@@ -10369,6 +10369,20 @@ def monthly_report_page(
     facts = report.facts_json if report else (
         monthly_work_facts(db, org.id, target.id, month_start) if reviewer else {}
     )
+    # Keep the saved summary and its evidence together. Preview the next refresh separately.
+    requirements = None
+    if reviewer and not (report and report.published_at):
+        live = monthly_work_facts(db, org.id, target.id, month_start) if report else facts
+        comment = report.manager_comment if report else ""
+        score = calculate_monthly_base_score(live, comment)
+        requirements = {
+            "tasks": score["eligible_task_count"],
+            "notes": len(live["weekly_focus"]),
+            "descriptions": score.get("meaningful_description_count", 0),
+            "needed": max(1, (score["eligible_task_count"] + 1) // 2),
+            "comment_length": len(re.sub(r"\s+", " ", comment or "").strip()),
+            "week_overlaps": current_week_bounds(local_today())[0] <= date.fromisoformat(live["period"]["end"]),
+        }
     history = db.scalars(query.where(
         MonthlyWorkReport.rating.is_not(None),
     ).order_by(MonthlyWorkReport.month_start.asc())).all()
@@ -10407,7 +10421,7 @@ def monthly_report_page(
         "month_start": month_start, "previous_month": previous_month, "next_month": next_month,
         "current_month": local_today().replace(day=1),
         "facts": facts, "report": report, "can_comment": can_comment,
-        "goal_summary": goal_summary,
+        "goal_summary": goal_summary, "requirements": requirements,
         "rating_history": [{"month": item.month_start.strftime("%b %Y"), "rating": float(item.rating)} for item in history],
         "generated": bool(generated and reviewer and report and not report.published_at),
         "error": error or "", "ai_configured": bool(settings.openai_api_key.strip()),

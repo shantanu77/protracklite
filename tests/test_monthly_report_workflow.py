@@ -66,6 +66,35 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
             self.assertEqual(self.db.scalars(select(MonthlyWorkReport)).one().rating, Decimal("4.0"))
             ai.assert_called_once()
 
+    def test_rating_preview_uses_live_notes_without_changing_the_saved_draft(self):
+        month = date(2026, 9, 1)
+        request = Request({"type": "http", "method": "GET", "path": "/example/reports/monthly",
+                           "root_path": "", "headers": [], "query_string": b""})
+        draft = MonthlyWorkReport(org_id=self.org.id, user_id=self.employee.id, month_start=month,
+                                  month_end=date(2026, 9, 30), manager_comment="A" * 121,
+                                  summary_text="Saved summary", facts_json={
+                                      "effort": {}, "scoring": {"data_sufficiency_flag": "INSUFFICIENT_EVIDENCE"},
+                                  })
+        self.db.add(draft)
+        self.db.commit()
+        live = {"period": {"end": "2026-09-30"}, "weekly_focus": [], "scoring_tasks": [{}] * 4}
+        with patch("app.main.local_today", return_value=date(2026, 12, 22)), patch(
+            "app.main.monthly_work_facts", return_value=live
+        ):
+            def preview():
+                return monthly_report_page(request, "2026-09", self.employee.id,
+                                           org_user=(self.org, self.admin), db=self.db).body
+            html = preview()
+            self.assertIn(b"Refresh summary", html)
+            self.assertIn(b"0 recorded", html)
+            self.assertIn(b"cannot add notes for September 2026", html)
+            self.assertIn(b"Publish without a rating", html)
+            live["weekly_focus"] = [{"focus": "Delivery"}, {"focus": "Testing"}]
+            html = preview()
+            self.assertIn(b"Refresh report and rating", html)
+            self.assertIn(b"Saved summary", html)
+            self.assertIsNone(draft.rating)
+
     def test_drafts_are_private_and_retry_preserves_existing_reports(self):
         self.add_user("new-starter", employment_start_date=date(2026, 3, 1))
         self.db.commit()
