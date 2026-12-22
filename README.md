@@ -151,6 +151,6 @@ python -m app.email_delivery_log --run-id RUN_ID
 
 ## Monthly work appraisals
 
-The Solulever schedule checks daily at 3 PM IST and generates private drafts for the previous month on the first working day. Managers and admins can review appraisals in **Monthly Appraisal**, add context, and publish closed-month reports to the employee. Insufficient evidence is flagged without a rating. No appraisal email is sent.
+The Solulever schedule checks daily at 3 PM IST and generates private drafts for the previous month on the first working day. Managers and admins can review appraisals in **Monthly Appraisal**, add context, and publish closed-month reports to the employee. A rating requires at least one eligible task and either a manager comment of at least 30 characters or descriptions of at least 30 characters on at least half the eligible tasks. Weekly focus notes are optional. Insufficient evidence is flagged without a rating. No appraisal email is sent.
 
 To pilot or retry a closed month, run `python -m app.monthly_work_report_job --org-slug solulever --month YYYY-MM`. It generates missing drafts and preserves existing reports, comments, and publication state.

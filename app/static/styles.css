@@ -5326,10 +5326,6 @@ mark {
 .monthly-checks li::before { content:"!"; grid-row:span 2; text-align:center; width:1.25rem; height:1.25rem; font-weight:800; color:#874700; background:#ffe8bb; border-radius:50%; }
 .monthly-checks li[data-met=yes]::before { content:"✓"; background:#d6f3e6; color:var(--success); }
 .monthly-checks li > span { color:#536372; font-size:.82rem; }
-.monthly-blocker { padding:.65rem .8rem; margin:0 0 .75rem; background:#fff3d9; color:#74420a; border-radius:.5rem; }
-.monthly-checks details { margin-bottom:.7rem; }
-.monthly-checks summary { cursor:pointer; color:var(--primary); font-weight:700; }
-.monthly-checks details p { margin-top:.5rem; }
 .monthly-page .monthly-fact-grid .panel { align-content:start; }
 .monthly-actions { display:flex; flex-wrap:wrap; gap:.75rem; }
 .monthly-actions button:disabled { opacity:.55; cursor:not-allowed; }

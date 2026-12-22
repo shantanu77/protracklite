@@ -159,7 +159,7 @@ def calculate_monthly_base_score(facts: dict, manager_comment: str = "") -> dict
     focus_count = len([item for item in facts.get("weekly_focus") or [] if str(item.get("focus") or "").strip()])
     manager_context = len(str(manager_comment or "").strip()) >= 30
     descriptions_sufficient = meaningful_descriptions >= max(1, (len(tasks) + 1) // 2)
-    sufficient = focus_count >= 2 and (descriptions_sufficient or manager_context)
+    sufficient = descriptions_sufficient or manager_context
     return {
         "base_score": round(base_score, 2), "completion_score": round(completion_score, 2),
         "quality_score": round(quality_score, 2), "timeliness_score": round(timeliness_score, 2),
@@ -172,7 +172,7 @@ def calculate_monthly_base_score(facts: dict, manager_comment: str = "") -> dict
         "meaningful_description_count": meaningful_descriptions,
         "evidence_note": (
             "Evidence is sufficient for the full rating range."
-            if sufficient else "Rating is capped at 3.0 until at least two weekly focus notes and meaningful task or manager context are documented."
+            if sufficient else "A rating requires detailed task descriptions or a manager comment of at least 30 characters."
         ),
     }
 

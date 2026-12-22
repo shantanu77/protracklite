@@ -426,7 +426,7 @@
   <form id="weekly-focus" method="post" action="/{{ org.slug }}/reports/monday/week-plan/focus-note" class="monday-plan-focus-form">
     <label class="full">
       <span class="monday-task-detail-label">Weekly Focus Note</span>
-      <small class="muted">For a monthly rating, save a note in at least two different weeks each month. Saving again updates this week’s note.</small>
+      <small class="muted">Optional for monthly ratings. Saving again updates this week’s note.</small>
       <input type="text" name="focus_note" value="{{ report.weekly_task_plan.focus_note }}" maxlength="255" placeholder="Main focus for the week, risks, or support needed.">
     </label>
     <button type="submit" class="button subtle-button">Save</button>

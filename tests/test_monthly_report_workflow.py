@@ -47,7 +47,7 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
         facts = {
             "period": {"end": "2026-02-28"}, "task_count": 1, "completed_count": 1,
             "delivered_results": [{"name": "Release"}], "effort": {"logged_hours": 4},
-            "scoring_tasks": [{"completed_in_month": True, "description": "Documented release and migration steps"}],
+            "scoring_tasks": [{"completed_in_month": True, "description": "Release"}],
         }
         with (
             patch("app.main.local_today", return_value=date(2026, 3, 3)),
@@ -60,13 +60,13 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
             self.assertIn("Release", draft.summary_text)
             self.assertIsNone(draft.rating)
             ai.assert_not_called()
-            facts["weekly_focus"] = [{"focus": "Release"}, {"focus": "Migration"}]
+            facts["scoring_tasks"][0]["description"] = "Documented release and migration steps"
             ai.return_value = ("Summary", Decimal("4.0"), "model")
             save_monthly_report("example", form, (self.org, self.admin), self.db)
             self.assertEqual(self.db.scalars(select(MonthlyWorkReport)).one().rating, Decimal("4.0"))
             ai.assert_called_once()
 
-    def test_rating_preview_uses_live_notes_without_changing_the_saved_draft(self):
+    def test_rating_preview_accepts_manager_comment_without_notes_and_preserves_draft(self):
         month = date(2026, 9, 1)
         request = Request({"type": "http", "method": "GET", "path": "/example/reports/monthly",
                            "root_path": "", "headers": [], "query_string": b""})
@@ -85,12 +85,8 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
                 return monthly_report_page(request, "2026-09", self.employee.id,
                                            org_user=(self.org, self.admin), db=self.db).body
             html = preview()
-            self.assertIn(b"Refresh summary", html)
-            self.assertIn(b"0 recorded", html)
-            self.assertIn(b"cannot add notes for September 2026", html)
+            self.assertIn(b"Weekly focus notes are optional", html)
             self.assertIn(b"Publish without a rating", html)
-            live["weekly_focus"] = [{"focus": "Delivery"}, {"focus": "Testing"}]
-            html = preview()
             self.assertIn(b"Refresh report and rating", html)
             self.assertIn(b"Saved summary", html)
             self.assertIsNone(draft.rating)

@@ -54,10 +54,17 @@ class MonthlyScoreTests(unittest.TestCase):
         self.assertEqual(result["timeliness_score"], 3.0)
         self.assertEqual(result["timeliness_task_count"], 0)
 
-    def test_insufficient_weekly_evidence_caps_final_range(self):
-        result = calculate_monthly_base_score(self.facts([task("DONE")], focus_count=1))
-        self.assertEqual(result["data_sufficiency_flag"], "INSUFFICIENT_EVIDENCE")
-        self.assertEqual(result["maximum_final_rating"], 3.0)
+    def test_weekly_focus_is_optional_for_both_context_sources(self):
+        for count in (0, 1, 2):
+            with self.subTest(count=count):
+                detailed = calculate_monthly_base_score(self.facts([task("DONE")], count))
+                self.assertEqual(detailed["data_sufficiency_flag"], "SUFFICIENT")
+                self.assertEqual(detailed["maximum_final_rating"], 5.0)
+                sparse = self.facts([task("DONE", description="Brief")], count)
+                self.assertEqual(calculate_monthly_base_score(sparse, "x" * 29)["data_sufficiency_flag"],
+                                 "INSUFFICIENT_EVIDENCE")
+                self.assertEqual(calculate_monthly_base_score(sparse, "x" * 30)["data_sufficiency_flag"],
+                                 "SUFFICIENT")
 
 
 if __name__ == "__main__":

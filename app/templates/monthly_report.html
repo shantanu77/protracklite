@@ -39,35 +39,23 @@
         <p class="monthly-summary">{{ report.summary_text }}</p>
         {% if unrated and not requirements %}<p>This report did not meet the evidence requirements for a rating when it was saved.</p>{% endif %}
       {% else %}
-        <p>Generate a private draft from the work recorded below. A rating requires all three checks to pass.</p>
+        <p>Generate a private draft from the work recorded below. A rating requires both checks to pass.</p>
       {% endif %}
     </div>
     {% if requirements %}
     {% set r = requirements %}
     {% set context_ok = r.descriptions >= r.needed or r.comment_length >= 30 %}
-    {% set ready = r.tasks and r.notes >= 2 and context_ok %}
+    {% set ready = r.tasks and context_ok %}
     <aside class="monthly-checks" aria-label="Rating requirements">
       <h3>Rating requirements</h3>
       <p class="muted">Based on current records</p>
       <ul>
         <li data-met="{{ 'yes' if r.tasks else 'no' }}"><strong>Eligible tasks</strong>
           <span>{{ r.tasks ~ ' due or completed this month' if r.tasks else 'No tasks were due or completed this month.' }}</span></li>
-        <li data-met="{{ 'yes' if r.notes >= 2 else 'no' }}"><strong>Weekly focus notes</strong>
-          <span>{{ r.notes }} recorded · 2 required</span></li>
         <li data-met="{{ 'yes' if context_ok else 'no' }}" data-context><strong>Work context</strong>
           <span>Manager comment · <span data-count>{{ r.comment_length }}</span> characters (minimum 30)<br>Or {{ r.needed }} task description{{ 's' if r.needed != 1 else '' }} with 30+ characters ({{ r.descriptions }} found)</span></li>
       </ul>
-      {% if r.notes < 2 %}
-      <p class="monthly-blocker">
-        {% if not r.week_overlaps %}The editor only saves the current week. It cannot add notes for {{ month_start.strftime('%B %Y') }}.{% endif %}
-        Manager comments cannot replace weekly notes.
-      </p>
-      <details>
-        <summary>How do weekly focus notes work?</summary>
-        <p>The employee opens Monday Report → This Week Plan → Weekly Focus Note, writes their priorities or risks and selects Save. Two different weeks that overlap the month must have a note. Editing a note replaces it. AI summaries do not count.</p>
-        <p>The manager refreshes the draft after the notes are saved.</p>
-      </details>
-      {% endif %}
+      <p class="muted">Weekly focus notes are optional.</p>
       <strong role="status" data-outcome>{{ 'Ready for a rating' if ready else 'Summary only · No rating' }}</strong>
     </aside>
   <form id="monthly-generation" method="post" action="/{{ org.slug }}/reports/monthly/generate" class="monthly-generate-form">
@@ -104,7 +92,7 @@
       const update = () => {
         const count = comment ? Array.from(comment.value.trim().replace(/\s+/gu, " ")).length : {{ r.comment_length }};
         const context = count >= 30 || {{ (r.descriptions >= r.needed)|tojson }};
-        const ready = context && {{ (r.tasks > 0 and r.notes >= 2)|tojson }};
+        const ready = context && {{ (r.tasks > 0)|tojson }};
         document.querySelector("[data-count]").textContent = count;
         document.querySelector("[data-context]").dataset.met = context ? "yes" : "no";
         document.querySelector("[data-outcome]").textContent = ready ? "Ready for a rating" : "Summary only · No rating";
@@ -191,7 +179,7 @@
   <section class="panel">
     <h2>Weekly focus</h2>
     {% if target.id == user.id %}
-    <p class="muted">Save a Weekly Focus Note in two different weeks each month. Describe your priorities, risks or support needed.</p>
+    <p class="muted">Optional notes can describe your priorities, risks or support needed.</p>
     <a class="button ghost small" href="/{{ org.slug }}/reports/monday#weekly-focus">Open this week’s note</a>
     {% endif %}
     {% for item in facts.weekly_focus %}<div class="monthly-evidence-row"><strong>Week of {{ item.week_start }}</strong><span>{{ item.focus }}</span></div>{% else %}<p class="empty">No weekly focus notes documented.</p>{% endfor %}
