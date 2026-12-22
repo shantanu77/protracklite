@@ -19,6 +19,7 @@
     <div class="stat"><span>Status</span><strong>{{ plan.status_label }}</strong></div>
     <div class="stat"><span>Final rating</span><strong>{{ plan.final_rating if plan.final_rating is not none else "—" }}{% if plan.final_rating is not none %}/5{% endif %}</strong></div>
   </div>
+  <p>Checklist: {{ plan.status_counts.completed }} completed · {{ plan.status_counts.in_progress }} in progress · {{ plan.status_counts.not_started }} not started · {{ plan.status_counts.not_reported }} not reported. Latest status change: {{ plan.last_status_update or "None recorded" }}</p>
   <div class="list-progress-bar large"><span style="width: {{ plan.achievement_percent }}%;"></span></div>
 </section>
 
@@ -35,7 +36,7 @@
       <div class="goal-score"><strong>{{ "%.2f"|format(kpi.achievement_percent) }}%</strong><small>achievement</small></div>
     </div>
     {% if kpi.measurement_type == "checklist" %}
-      <p>{{ kpi.completed_items }} of {{ kpi.total_items }} milestones complete</p>
+      <p>{{ kpi.completed_items }} of {{ kpi.total_items }} milestones complete · {{ kpi.status_counts.in_progress }} in progress · {{ kpi.status_counts.not_started }} not started · {{ kpi.status_counts.not_reported }} not reported</p>
     {% else %}
       <p>Baseline: {{ kpi.baseline_value if kpi.baseline_value is not none else "—" }} · Target: {{ kpi.target_value if kpi.target_value is not none else "—" }} · Actual: {{ kpi.actual_value if kpi.actual_value is not none else "—" }} · Approved: {{ kpi.approved_value if kpi.approved_value is not none else "—" }} {{ kpi.unit }}</p>
     {% endif %}

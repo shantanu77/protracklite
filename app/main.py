@@ -1232,6 +1232,8 @@ def ensure_performance_goals_schema() -> None:
         },
         "performance_kpi_items": {
             "target_date": "ALTER TABLE performance_kpi_items ADD COLUMN target_date DATE NULL",
+            "progress_status": "ALTER TABLE performance_kpi_items ADD COLUMN progress_status VARCHAR(20) NULL",
+            "progress_status_updated_at": "ALTER TABLE performance_kpi_items ADD COLUMN progress_status_updated_at DATETIME NULL",
             "retired_at": "ALTER TABLE performance_kpi_items ADD COLUMN retired_at DATETIME NULL",
         },
         "performance_kpis": {
@@ -4171,6 +4173,42 @@ def next_performance_kpi_item_sort_order(kpi: PerformanceKPI) -> int:
     return max((item.sort_order or 0) for item in kpi.items) + 1 if kpi.items else 1
 
 
+PERFORMANCE_ITEM_STATUS_LABELS = {
+    "not_started": "Not started",
+    "in_progress": "In progress",
+    "completed": "Completed",
+    "not_reported": "Not reported",
+}
+
+
+def performance_item_status(item):
+    """Completion remains authoritative; legacy open is not proof work hasn't started."""
+    if item.is_completed:
+        return "completed"
+    status = item.progress_status
+    return status if status in {"not_started", "in_progress"} else "not_reported"
+
+
+def performance_item_tracking(items):
+    counts = dict.fromkeys(PERFORMANCE_ITEM_STATUS_LABELS, 0)
+    timestamps = []
+    for item in items:
+        if item.retired_at:
+            continue
+        counts[performance_item_status(item)] += 1
+        timestamp = item.progress_status_updated_at or item.completed_at
+        if timestamp:
+            timestamps.append(timestamp)
+    return {"status_counts": counts,
+            "last_status_update": format_local_datetime(max(timestamps)) if timestamps else ""}
+
+
+def performance_plan_item_tracking(plan):
+    return performance_item_tracking(item for goal in plan.goals for kpi in goal.kpis
+                                     if not kpi.retired_at and (kpi.measurement_type or "checklist") == "checklist"
+                                     for item in kpi.items)
+
+
 def performance_plan_summaries(db: Session, org_id: int, user: User) -> list[dict[str, Any]]:
     query = performance_progress_query(org_id)
     if user.role != Role.ADMIN:
@@ -4196,6 +4234,7 @@ def performance_plan_summaries(db: Session, org_id: int, user: User) -> list[dic
                 "goal_weight_total": decimal_to_float(goal_weight_total),
                 "weights_valid": weight_total_is_valid(goal_weight_total),
                 "updated_at_label": format_local_datetime(plan.updated_at),
+                **performance_plan_item_tracking(plan),
             }
         )
     return summaries
@@ -4233,6 +4272,7 @@ def performance_plan_payload(db: Session, plan: PerformancePlan, people_map: dic
                     "weightage": decimal_to_float(kpi.weightage),
                     "achievement_percent": achievement_percent,
                     "completed_items": completed_items,
+                    **performance_item_tracking(items if not kpi.retired_at and (kpi.measurement_type or "checklist") == "checklist" else []),
                     "total_items": total_items,
                     "item_weight_percent": item_weight_percent,
                     "evidence": [
@@ -4256,6 +4296,8 @@ def performance_plan_payload(db: Session, plan: PerformancePlan, people_map: dic
                             "title": item.title,
                             "notes": item.notes or "",
                             "is_completed": item.is_completed,
+                            "progress_status": performance_item_status(item),
+                            "progress_status_label": PERFORMANCE_ITEM_STATUS_LABELS[performance_item_status(item)],
                             "created_by_name": people_map.get(item.created_by).full_name if people_map.get(item.created_by) else "Unknown",
                             "created_by": item.created_by,
                             "completed_by_name": people_map.get(item.completed_by).full_name if item.completed_by and people_map.get(item.completed_by) else "",
@@ -4307,6 +4349,7 @@ def performance_plan_payload(db: Session, plan: PerformancePlan, people_map: dic
         "goal_weight_total": decimal_to_float(goal_weight_total),
         "weights_valid": weight_total_is_valid(goal_weight_total),
         "goals": goals_payload,
+        **performance_plan_item_tracking(plan),
         "comments": [
             {
                 "id": comment.id,
@@ -6741,7 +6784,7 @@ def quick_create_goals_submit(
             db.add(kpi); db.flush()
             for ti, task in enumerate(kpi_data["tasks"]):
                 if task:
-                    db.add(PerformanceKPIItem(performance_kpi_id=kpi.id, title=task[:300], created_by=user.id, sort_order=ti + 1))
+                    db.add(PerformanceKPIItem(performance_kpi_id=kpi.id, title=task[:300], created_by=user.id, sort_order=ti + 1, progress_status="not_started"))
     record_performance_event(db, plan, user, "plan_created", f"Quick-created for {owner.full_name}")
     db.commit()
     return RedirectResponse(url=f"/{org_slug}/goals?plan_id={plan.id}", status_code=303)
@@ -7327,6 +7370,7 @@ def create_performance_kpi_item_page(
             notes=notes.strip(),
             created_by=user.id,
             sort_order=next_performance_kpi_item_sort_order(kpi),
+            progress_status="not_started",
             target_date=parse_optional_date(target_date),
         )
     db.add(item)
@@ -7418,6 +7462,23 @@ def toggle_performance_kpi_item_page(
     org_user: tuple[Organization, User] = Depends(get_org_user),
     db: Session = Depends(get_db),
 ):
+    return set_performance_item_status(org_slug, item_id, None, org_user, db)
+
+
+@app.post("/{org_slug}/goals/items/{item_id}/status")
+def set_performance_kpi_item_status_page(
+    org_slug: str,
+    item_id: int,
+    status: str = Form(...),
+    org_user: tuple[Organization, User] = Depends(get_org_user),
+    db: Session = Depends(get_db),
+):
+    if status not in {"not_started", "in_progress", "completed"}:
+        raise HTTPException(status_code=400, detail="Invalid milestone status")
+    return set_performance_item_status(org_slug, item_id, status, org_user, db)
+
+
+def set_performance_item_status(org_slug, item_id, status, org_user, db):
     org, user = org_user
     item = db.scalar(
         select(PerformanceKPIItem)
@@ -7437,16 +7498,27 @@ def toggle_performance_kpi_item_page(
         raise HTTPException(status_code=409, detail="Retired work is read-only")
     if not can_update_plan_progress(db, user, item.kpi.goal.plan):
         raise HTTPException(status_code=403, detail="You cannot update this plan")
+    if (item.kpi.measurement_type or "checklist") != "checklist":
+        raise HTTPException(status_code=400, detail="Items are only available for checklist KPIs")
+    previous_status = performance_item_status(item)
+    if status is None:
+        status = "not_reported" if item.is_completed else "completed"
+    if previous_status == status:
+        return RedirectResponse(url=f"/{org_slug}/goals?plan_id={item.kpi.goal.plan.id}", status_code=303)
     previous_achievement = calculate_goal_achievement_percent(item.kpi.goal)
-    item.is_completed = not item.is_completed
-    item.completed_at = datetime.utcnow() if item.is_completed else None
+    now = datetime.utcnow()
+    item.progress_status = status if status != "not_reported" else None
+    item.progress_status_updated_at = now
+    item.is_completed = status == "completed"
+    item.completed_at = now if item.is_completed else None
     item.completed_by = user.id if item.is_completed else None
+    event_type = ("checklist_item_completed" if item.is_completed else
+                  "checklist_item_reopened" if previous_status == "completed" else
+                  "checklist_item_status_updated")
     record_performance_event(
-        db,
-        item.kpi.goal.plan,
-        user,
-        "checklist_item_completed" if item.is_completed else "checklist_item_reopened",
-        item.title,
+        db, item.kpi.goal.plan, user, event_type,
+        item.title if event_type != "checklist_item_status_updated" else
+        f"{item.title} · {PERFORMANCE_ITEM_STATUS_LABELS[status]}",
     )
     record_goal_achievement(db, item.kpi.goal, user, previous_achievement)
     db.commit()
