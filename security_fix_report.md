@@ -2,7 +2,7 @@
 
 23 December 2026 · Branch `security/protracklite-fixes-2026-12-23`
 
-**Release held.** These are preventive changes and local checks. No production deployment, database migration, customer-data access, outbound notifications or live exploit testing occurred.
+**Deployed to tasks.omnihire.in on 23 December 2026.** The owner approved deployment after the initial hold. The release contains preventive changes and regression coverage. It introduces no database migrations, dependency changes or changes to startup logic. No customer records or credentials were collected.
 
 ## Control changes
 
@@ -17,11 +17,25 @@
 
 - Baseline Git SHA — `8706b63a8f2af7bae09d0ada34b99f4f70e0ac03`
 - Candidate code SHA — `142fd50b0e20564037fdddd466aff9e0d7c3d1a3`
-- Production service — active since 2026-12-22 05:02:10 UTC, systemd invocation `90feed18127344b2b458fbc997f3fa78`. This identifies a service start. No independent platform release ID was verified.
-- SHA-256 comparisons matched the baseline for app/main.py, app/config.py, app/reports.py and requirements.txt. Other deployed files were not attested.
-- Backup, snapshot and database point-in-time recovery — unconfirmed. No rollback rehearsal. No new release ID, deploy timestamp, live before/after deltas, smoke test or post-release monitoring window.
-- Keep the release on hold until recovery is verified, the regression gate is resolved, and authorized production verification and monitoring are available. The standard script pushes main and packages HEAD. Keep branch review separate from production release.
-- Before release, retain the exact previous artifact and environment configuration. Verify HTTPS, disable the local HTTP exception, and test session renewal and required embedding flows. On authentication failure, data access regression or increased 5xx rate, immediately restore the verified previous artifact and configuration, restart the service and repeat smoke checks. No schema rollback is required for this change.
+- Previous systemd invocation — `90feed18127344b2b458fbc997f3fa78`, active since 2026-12-22 05:02:10 UTC.
+- Release SHA — `aec12bc326082d8cc33c26a0164fdb0a2029f018`. The dedicated branch was pushed separately. The standard deploy script ran with SKIP_PUSH=1 to package this commit. Main was left unchanged.
+- New systemd invocation — `45ce4dcaf3a044d0b4dde64accb0c4f7`, active from 2026-12-23 13:29:28 UTC. The platform uses systemd invocation IDs as service start markers.
+- Compared all 104 baseline and 105 candidate files under app, deploy and requirements.txt by SHA-256. Both comparisons passed. Verified both reports were absent on the deployed release.
+- Pre-release rollback snapshot — 2026-12-23 13:28:21 UTC, `8706b63-90feed18/runtime.tar.gz`. The server compared its contents to the previous files and validated SHA-256 `dbbb576823977a24d32cf180c6d16f244586e3b9c25666788178b36b74027146`.
+- This is an application snapshot only. Database binary logging was enabled. Nightly database backup completion, restore and point-in-time recovery were not verified. The release preserved the existing environment file and systemd unit definitions.
+- Automatic rollback during observation checks the archive digest, restores the previous runtime, moves the four newly deployed files aside, restarts the service and repeats signed-out smoke checks. No rollback rehearsal or database restore was performed.
+
+## Production observations
+
+| Check | Before | After |
+|---|---|---|
+| Public login | HTTP 200 | HTTP 200 |
+| Signed-out dashboard | HTTP 303 to login | HTTP 303 to login |
+| CSP and private no-store on both responses | Absent | Present |
+| MIME sniffing and referrer controls | No baseline captured | Expected values observed |
+| Service 5xx responses | 0 in 628 requests over 15 minutes | 0 in 13 requests including final checks over 10 minutes |
+
+Monitoring completed at 13:39:39 UTC after 609 seconds. The final checks passed and rollback was unnecessary. Traffic was light. Only the login page and normal signed-out dashboard navigation were requested. No dedicated test identity was supplied for a live authenticated session. Signed-in flows and tenant boundaries were tested locally with synthetic data. The release watch checked service status and aggregated request counts. No response bodies or individual request records are included.
 
 ## Redacted local evidence
 
@@ -35,7 +49,7 @@
 | Dependency consistency | pip check passed | No dependency changes. All 16 direct pins matched |
 | Git archive | Reports absent from baseline tree | Both documents tracked and excluded from release |
 
-The pre-existing checks concern manager team leaves (four errors), task color migration (one error), AI task submit UI (three failing subtests) and pending leave display (one failure). No failure was waived.
+The pre-existing checks concern manager team leaves (four errors), task color migration (one error), AI task submit UI (three failing subtests) and pending leave display (one failure). These issues remain open. The candidate introduced no new failing test identities.
 
 Local tests assert Secure, HttpOnly, SameSite=Lax and host-only cookies, independent Set-Cookie headers on logout, private no-store responses and public stylesheet delivery. Synthetic report access returns 404 outside the organization for manager and admin, and 403 for unmanaged or peer access. These are local application assertions only.
 
@@ -58,6 +72,6 @@ The final filter should have no matches. The review used a temporary pip wheel a
 
 ## Residual risks and next window
 
-Schedule a dedicated review before the next release. Verify backup restoration, test the actual proxy and signed-in browser behavior with synthetic identities, and arrange the agreed 10–15 minutes of monitoring. The CSP sets base, object and framing restrictions only. It does not restrict scripts. Upstream responses and unhandled server errors may bypass application middleware. No HSTS or TLS changes. No advisory, IAM, secret-history or comprehensive static security assessment. Live writes, deletes, tenant isolation, file access and business logic remain untested.
+Before the next release, verify database restoration, exercise signed-in browser behavior with dedicated synthetic identities and resolve the existing test failures. Reconcile the security branch with main before deploying from main again. The CSP sets base, object and framing restrictions only. It does not restrict scripts. Upstream responses and unhandled server errors may bypass application middleware. No HSTS or TLS changes. No advisory, IAM, secret-history or comprehensive static security assessment. Live writes, deletes, tenant isolation, file access and business logic remain untested.
 
 Implementation references include MDN guidance for [cookie attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie), [cache directives](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control) and [MIME handling](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Content-Type-Options).

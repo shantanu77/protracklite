@@ -4,7 +4,7 @@
 
 ## Executive summary
 
-Release assurance is incomplete. Hold deployment pending recovery confirmation, approved independent security testing and resolution of the regression gate. Overall vulnerability risk remains unassessed. The priorities below rank preventive changes and are not verified exploit severities.
+This report records the pre-release assessment. The initial recommendation was to hold deployment pending recovery confirmation, independent testing and regression review. See security_fix_report.md for the subsequent release decision and production evidence. Overall vulnerability risk remains unassessed. The priorities below rank preventive changes and are not verified exploit severities.
 
 ## Scope and method
 
