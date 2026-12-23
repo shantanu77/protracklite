@@ -35,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
+from app.response_policy import ResponsePolicy
 from app.leave_approvals import apply_local_leave_approvals, locally_approved, saved_leave_requests, profile_saved_approvals, PENDING_STATUSES, CANCELLED_STATUSES
 from app.capacity import build_capacity_payload, capacity_period
 from app.manager_dashboard import build_manager_dashboard
@@ -124,6 +125,7 @@ from app.time_utils import format_local_datetime, local_datetime, local_now, loc
 
 settings = get_settings()
 app = FastAPI(title=settings.app_name)
+app.add_middleware(ResponsePolicy)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 USER_CONTENT_ROOT = Path(settings.user_content_dir)
 USER_CONTENT_ROOT.mkdir(parents=True, exist_ok=True)
@@ -1617,23 +1619,24 @@ def get_org_or_404(db: Session, org_slug: str) -> Organization:
     return org
 
 
-def issue_auth_cookies(response: RedirectResponse | JSONResponse, user: User, org_slug: str) -> None:
-    subject = f"{user.id}:{org_slug}"
-    access_cookie_age = settings.access_token_ttl_minutes * 60
-    refresh_cookie_age = settings.refresh_token_ttl_days * 24 * 60 * 60
+def auth_cookie_options() -> dict[str, Any]:
+    local_http = settings.app_env == "development" and settings.allow_http_dev_cookies
+    return {"secure": not local_http, "httponly": True, "samesite": "lax", "path": "/"}
+
+
+def issue_access_cookie(response: Response, subject: str) -> None:
     response.set_cookie(
-        "access_token",
-        create_access_token(subject),
-        httponly=True,
-        samesite="lax",
-        max_age=access_cookie_age,
+        "access_token", create_access_token(subject),
+        max_age=settings.access_token_ttl_minutes * 60, **auth_cookie_options(),
     )
+
+
+def issue_auth_cookies(response: Response, user: User, org_slug: str) -> None:
+    subject = f"{user.id}:{org_slug}"
+    issue_access_cookie(response, subject)
     response.set_cookie(
-        "refresh_token",
-        create_refresh_token(subject),
-        httponly=True,
-        samesite="lax",
-        max_age=refresh_cookie_age,
+        "refresh_token", create_refresh_token(subject),
+        max_age=settings.refresh_token_ttl_days * 24 * 60 * 60, **auth_cookie_options(),
     )
 
 
@@ -1643,8 +1646,8 @@ def record_successful_login(db: Session, user: User, logged_in_at: datetime | No
 
 
 def clear_auth_cookies(response: RedirectResponse | JSONResponse) -> None:
-    response.delete_cookie("access_token")
-    response.delete_cookie("refresh_token")
+    response.delete_cookie("access_token", **auth_cookie_options())
+    response.delete_cookie("refresh_token", **auth_cookie_options())
 
 
 def pending_whats_new_announcement(db: Session, user: User, org_slug: str) -> dict[str, Any] | None:
@@ -1718,13 +1721,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
                     if request.url.query:
                         target_url = f"{target_url}?{request.url.query}"
                     response = RedirectResponse(url=target_url, status_code=status.HTTP_303_SEE_OTHER)
-                    response.set_cookie(
-                        "access_token",
-                        create_access_token(refresh_subject),
-                        httponly=True,
-                        samesite="lax",
-                        max_age=settings.access_token_ttl_minutes * 60,
-                    )
+                    issue_access_cookie(response, refresh_subject)
                     return response
             login_url = f"/{requested_org_slug}/login" if requested_org_slug else "/"
             response = RedirectResponse(url=login_url, status_code=status.HTTP_303_SEE_OTHER)
@@ -5982,13 +5979,7 @@ def api_refresh(request: Request):
     if not subject:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
     response = JSONResponse({"ok": True})
-    response.set_cookie(
-        "access_token",
-        create_access_token(subject),
-        httponly=True,
-        samesite="lax",
-        max_age=settings.access_token_ttl_minutes * 60,
-    )
+    issue_access_cookie(response, subject)
     return response
 
 

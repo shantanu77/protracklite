@@ -14,7 +14,7 @@ from starlette.requests import Request
 from app import monthly_attendance_effort as attendance
 from app.database import Base
 from app.employee_dashboard import first_working_day_of_month
-from app.main import monthly_report_page, monthly_report_publish, save_monthly_report
+from app.main import monthly_report_page, monthly_report_publish, monthly_report_target, save_monthly_report
 from app.models import EmailDeliveryLog, EmailDeliveryRun, Holiday, MonthlyWorkReport, Organization, Role, User
 from app.monthly_work_report_job import generate_drafts
 
@@ -41,6 +41,25 @@ class MonthlyReportWorkflowTests(unittest.TestCase):
         )
         self.db.add(user)
         return user
+
+    def test_report_scope_denies_other_org_and_unmanaged_employee(self):
+        other_org = Organization(slug="other", name="Other")
+        self.db.add(other_org)
+        self.db.flush()
+        external = User(org_id=other_org.id, full_name="External", email="external@example.test", password_hash="test")
+        manager = self.add_user("manager", role=Role.MANAGER)
+        self.db.add(external)
+        self.db.commit()
+        for viewer, target, status in (
+            (self.admin, external, 404),
+            (manager, external, 404),
+            (manager, self.employee, 403),
+            (self.employee, self.admin, 403),
+        ):
+            with self.subTest(role=viewer.role, status=status), self.assertRaises(HTTPException) as denied:
+                monthly_report_target(self.db, self.org, viewer, target.id)
+            self.assertEqual(denied.exception.status_code, status)
+        self.assertEqual(monthly_report_target(self.db, self.org, self.admin, self.employee.id), self.employee)
 
     def test_refresh_uses_existing_draft_and_rates_only_with_evidence(self):
         form = FormData({"user_id": str(self.employee.id), "month": "2026-02"})

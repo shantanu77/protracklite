@@ -27,10 +27,12 @@ cp .env.example .env
 3. Start the app:
 
 ```bash
-uvicorn app.main:app --reload
+ALLOW_HTTP_DEV_COOKIES=true uvicorn app.main:app --reload
 ```
 
 4. Open `http://127.0.0.1:8000/solulever/login`
+
+Use the HTTP cookie exception only for local development. Deployed environments should set `APP_ENV=production` and leave the exception unset.
 
 ## Deployment
 
