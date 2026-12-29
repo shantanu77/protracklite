@@ -59,14 +59,16 @@ def plan_update(plan, today, cutoff, now, weekly, *, team_snapshot=False):
         started = any(
             value > 0 or kpi.actual_value is not None or kpi.approved_value is not None
             or (kpi.owner_update or "").strip()
+            or any(not item.retired_at and item.progress_status == "in_progress" for item in kpi.items)
             for kpi, value in kpi_progresses
         )
+        unreported = any(not item.retired_at and not item.is_completed and item.progress_status is None for kpi in active_kpis for item in kpi.items)
         kpis = []
-        goals.append(dict(title=goal.title, progress=f"{progress:g}%", started=started,
+        goals.append(dict(title=goal.title, unstarted_label="No progress reported" if unreported else "Not started", progress=f"{progress:g}%", started=started,
                           bar_width=f"{max(0, min(progress, 100)):g}%",
                           achieved=progress >= 100, kpis=kpis))
         if not started:
-            lines.append(f"  {goal.title} · Not started")
+            lines.append(f"  {goal.title} · " + ("No progress reported" if unreported else "Not started"))
             continue
         achievement = " · achieved" if progress >= 100 else ""
         lines.append(f"  {goal.title} · {progress:g}% done{achievement}")
@@ -78,7 +80,7 @@ def plan_update(plan, today, cutoff, now, weekly, *, team_snapshot=False):
             if regular_summary:
                 for item in sorted(kpi.items, key=lambda entry: (entry.sort_order, entry.id)):
                     if not item.retired_at:
-                        status = "Done" if item.is_completed else "Open"
+                        status = "Done" if item.is_completed else {"not_started": "Not started", "in_progress": "In progress"}.get(item.progress_status, "Not reported")
                         deadline = f" · due {item.target_date:%d %b %Y}" if item.target_date else ""
                         lines.append(f"      [{status}] {item.title}{deadline}")
                         checklist.append(dict(title=item.title, status=status, deadline=deadline))

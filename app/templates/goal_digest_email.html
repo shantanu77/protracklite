@@ -70,7 +70,7 @@
             {% endif %}
             {% endfor %}
             {% else %}
-            <div style="margin-top:3px;font-size:13px;line-height:19px;color:#546578;">Not started</div>
+            <div style="margin-top:3px;font-size:13px;line-height:19px;color:#546578;">{{ goal.unstarted_label }}</div>
             {% endif %}
           </td></tr>
           {% endfor %}
